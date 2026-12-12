@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import {
   createDesktopMCP
-} from "./chunk-E3EEDYVQ.js";
-import "./chunk-JC4PD4HN.js";
+} from "./chunk-LKTFOFTC.js";
+import "./chunk-VNO53C6D.js";
 import "./chunk-ZQPMRQT4.js";
 
 // src/stdio-guard.ts

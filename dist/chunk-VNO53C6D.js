@@ -135,7 +135,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.11.6";
+var VERSION = "0.12.1";
 function mergeLight(prev, light) {
   if (!light.partial || !prev) return light;
   const others = prev.windows.filter((w) => w.app !== light.app);
@@ -994,7 +994,7 @@ function createDesktop(o) {
           log.push(`${pre}L${ln} wait_window ${st.pattern} \u2014 ${Date.now() - t0} ms`);
           continue;
         }
-        const r = await act({ screenshot: false, settle_ms: 150, ...st.action });
+        const r = await act({ screenshot: false, settle_ms: 150, _in_script: true, ...st.action });
         if (r.isError) throw new Error(r.content?.[0]?.text ?? "failed");
         const explicit = st.action.action === "zoom" || st.action.action === "screenshot";
         for (const c of r.content ?? []) if (c.type === "image") {
@@ -1314,6 +1314,31 @@ ${el.aid}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : !el.
       apps: [...new Set(windows.map((w) => w.app))],
       focus: r.focus ? { r: r.focus.r === "Pane" && r.focus.cls ? `Pane[${r.focus.cls}]` : String(r.focus.r ?? ""), t: String(r.focus.t ?? ""), n: r.focus.n ?? null, h: Number(r.focus.h ?? 0), cls: r.focus.cls } : null
     };
+  }
+  const typeGuardOn = process.env.NEXUS_BROWSER_DESKTOP_TYPE_GUARD !== "0";
+  let shotFront = null;
+  async function frontSignature() {
+    const parts = [];
+    try {
+      if (backend.state) {
+        const st = await backend.state({ full: false, timeoutMs: 4e3 });
+        parts.push(`${st.app}${st.window ? ` \u2014 ${st.window}` : ""}`);
+      } else if (backend.frontApp) parts.push(await backend.frontApp());
+    } catch {
+    }
+    if (guestAlive() && guestInflight === 0) {
+      try {
+        const gs = await fetchGuestState(3e3);
+        parts.push(`guest: ${gs.app}${gs.window ? ` \u2014 ${gs.window}` : ""}`);
+      } catch {
+      }
+    }
+    return parts.length ? parts.join(" | ") : null;
+  }
+  async function shotWithFront() {
+    const [sh, front] = await Promise.all([shot(), typeGuardOn ? frontSignature().catch(() => null) : Promise.resolve(null)]);
+    if (front) shotFront = front;
+    return { s: sh, front };
   }
   async function pollOnce() {
     const t0 = Date.now();
@@ -1728,12 +1753,12 @@ ${(await backend.windows()).split("\n").slice(0, a.limit ?? 12).join("\n")}`);
       const sc = (p.shortcuts ?? []).find((s) => s.id === id), m = (p.macros ?? []).find((x) => x.id === id);
       if (sc) {
         if (!sc.keys) throw new Error(`shortcut ${id} is a manual procedure, not a key sequence: ${sc.how ?? sc.description}`);
-        const r = await act({ action: "key", text: sc.keys, screenshot: a.screenshot ?? false, settle_ms: a.settle_ms });
+        const r = await act({ action: "key", text: sc.keys, screenshot: a.screenshot ?? false, settle_ms: a.settle_ms, as: a.as });
         r.content[0] = text(`${p.id}/${id}: pressed ${sc.keys} (${sc.description})${sc.verified === true ? "" : ' \u2014 UNVERIFIED: check the result, then app {op:"verify"} (or op:"note" what really happened)'}`);
         return r;
       }
       if (m) {
-        const r = await act({ action: "run", script: m.script, vars: { ...m.vars ?? {}, ...a.vars ?? {} }, screenshot: a.screenshot });
+        const r = await act({ action: "run", script: m.script, vars: { ...m.vars ?? {}, ...a.vars ?? {} }, screenshot: a.screenshot, as: a.as });
         if (m.verified !== true && !r.isError) r.content.push(text(`${p.id}/${id} is UNVERIFIED \u2014 confirm the outcome, then app {op:"verify", name:"${p.id}", id:"${id}"}`));
         return r;
       }
@@ -1995,8 +2020,59 @@ ${(await backend.windows()).split("\n").slice(0, a.limit ?? 12).join("\n")}`);
     }, null, 1))] };
     throw new Error(`bus op ${op}: start | stop | status | flush`);
   }
+  const leaseFile = path2.join(o.home, "DESKTOP_LEASE");
+  const leaseTtlMs = Math.min(900, Math.max(15, Number(process.env.NEXUS_DESKTOP_LEASE_TTL_S ?? 120))) * 1e3;
+  const readLease = () => {
+    try {
+      const l = JSON.parse(fs2.readFileSync(leaseFile, "utf8"));
+      return l && typeof l.holder === "string" && l.expires > Date.now() ? l : null;
+    } catch {
+      return null;
+    }
+  };
+  const writeLease = (holder, ttl, since) => {
+    fs2.mkdirSync(o.home, { recursive: true });
+    const tmp2 = `${leaseFile}.${process.pid}.tmp`;
+    fs2.writeFileSync(tmp2, JSON.stringify({ holder, since: since ?? Date.now(), expires: Date.now() + ttl }));
+    fs2.renameSync(tmp2, leaseFile);
+  };
+  const asName = (a) => typeof a.as === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(a.as) ? a.as : null;
+  const leaseRefusal = (l, bare = false) => bare ? `the desktop is IN USE by "${l.holder}" (lease lapses in ${Math.ceil((l.expires - Date.now()) / 1e3)} s)` : `the desktop is IN USE by "${l.holder}" (lease lapses in ${Math.ceil((l.expires - Date.now()) / 1e3)} s). Do not touch the mouse, keyboard or any window; wait for it to finish or mail ${l.holder}. {action:"lease", op:"status"} shows the holder.`;
+  const ltext = (t) => ({ type: "text", text: t });
+  function leaseOp(a) {
+    const me = asName(a);
+    const cur = readLease();
+    const op = a.op ?? "status";
+    if (op === "status") return { content: [ltext(cur ? `lease: held by "${cur.holder}" for ${Math.round((Date.now() - cur.since) / 1e3)} s, lapses in ${Math.ceil((cur.expires - Date.now()) / 1e3)} s` : "lease: free")] };
+    if (!me) throw new Error("lease acquire/release needs as (your agent name: letters, digits, . _ -, max 64)");
+    if (op === "acquire") {
+      if (cur && cur.holder !== me) throw new Error(leaseRefusal(cur, true));
+      writeLease(me, Math.min(900, Math.max(15, Number(a.ttl_s ?? leaseTtlMs / 1e3))) * 1e3, cur?.since);
+      return { content: [ltext(`lease: acquired by "${me}"`)] };
+    }
+    if (op === "release") {
+      if (cur && cur.holder !== me) throw new Error(leaseRefusal(cur, true));
+      try {
+        fs2.unlinkSync(leaseFile);
+      } catch {
+      }
+      return { content: [ltext("lease: released")] };
+    }
+    throw new Error("lease op: status | acquire | release");
+  }
+  function leaseCheck(a) {
+    const me = asName(a);
+    if (!me) return;
+    const cur = readLease();
+    if (cur && cur.holder !== me) {
+      audit({ action: a.action, ok: false, err_class: "lease", error: `held by ${cur.holder}` });
+      throw new Error(leaseRefusal(cur));
+    }
+    writeLease(me, leaseTtlMs, cur?.since);
+  }
   async function act(a) {
     const t0 = Date.now();
+    if (a.action === "lease") return leaseOp(a);
     if (a.action === "stats") return { content: [{ type: "text", text: JSON.stringify(summarize(a.since_min, a.log_path), null, 1) }] };
     if (a.action === "hotkey" && (a.list || !a.name)) return { content: [{ type: "text", text: `native shortcuts (${platformOf(a)}) \u2014 {action:"hotkey", name}:
 ${hotkeyCatalog(platformOf(a))}` }] };
@@ -2024,8 +2100,8 @@ ${hotkeyCatalog(platformOf(a))}` }] };
       const want = a.screenshot ?? true;
       if (!want) return { content: [text(msg)] };
       await sleep(Math.max(0, Math.min(5e3, a.settle_ms ?? 600)));
-      const s = await shot();
-      return { content: [text(`${msg} \u2014 screenshot ${s.width}\xD7${s.height}`), img(s)] };
+      const { s, front } = await shotWithFront();
+      return { content: [text(`${msg} \u2014 screenshot ${s.width}\xD7${s.height}${front ? ` \u2014 front: ${front}` : ""}`), img(s)] };
     };
     switch (a.action) {
       case "info": {
@@ -2046,13 +2122,13 @@ ${hotkeyCatalog(platformOf(a))}` }] };
           stop_file: stopFile,
           stopped: fs2.existsSync(stopFile),
           launch_allow_list: apps
-        }))] };
+        })), text(`@nexus-cortex/desktop ${VERSION} (${backend.name}, ${o.mode})`)] };
       }
       case "screenshot": {
-        const s = await shot();
+        const { s, front } = await shotWithFront();
         const pm = await perms();
         const warn = pm.screen_recording === false ? " \u2014 WARNING: Screen Recording is NOT granted, so this shows only the wallpaper/menu bar, not app windows" : "";
-        return { content: [text(`screenshot ${s.width}\xD7${s.height} (${backend.name})${warn}`), img(s)] };
+        return { content: [text(`screenshot ${s.width}\xD7${s.height} (${backend.name})${front ? ` \u2014 front: ${front}` : ""}${warn}`), img(s)] };
       }
       case "zoom": {
         const r = normRegion(a.region);
@@ -2139,6 +2215,7 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       case "macro":
         return macroOp(a);
     }
+    leaseCheck(a);
     await guard();
     switch (a.action) {
       // 0.11.0: macOS native automation — scripts and the user's own Shortcuts instead of driving the UI (guarded + audited like any action)
@@ -2190,6 +2267,19 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       }
       case "type": {
         if (typeof a.text !== "string" || !a.text) throw new Error("type needs text");
+        if (typeof a.expect_front === "string" && a.expect_front) {
+          let re;
+          try {
+            re = new RegExp(a.expect_front, "i");
+          } catch {
+            throw new Error(`expect_front is not a valid regex: ${a.expect_front}`);
+          }
+          const cur = await frontSignature();
+          if (!cur || !re.test(cur)) throw new Error(`type refused: the front window is "${cur ?? "unknown"}", which does not match expect_front /${a.expect_front}/ \u2014 bring the target to the front (focus_window, guest_focus or a click), then type`);
+        } else if (typeGuardOn && shotFront && !a.allow_front_change && !a._in_script) {
+          const cur = await frontSignature();
+          if (cur && cur !== shotFront) throw new Error(`type refused: the front window changed since your last screenshot (was "${shotFront}", now "${cur}") \u2014 keys would go to the new front window. Take a screenshot or focus the target, then type (allow_front_change:true to type anyway)`);
+        }
         await backend.type(a.text, { via: a.type_via, charDelayMs: a.char_delay_ms, pasteKey: a.paste_key });
         return after(`typed ${a.text.length} chars${a.type_via === "paste" ? " (paste)" : a.char_delay_ms ? ` (${a.char_delay_ms} ms/char)` : ""}`);
       }
@@ -2279,11 +2369,21 @@ ${hotkeyCatalog(platformOf(a))}`)] };
         if (typeof src !== "string" || !src.trim()) throw new Error("run needs script (desktop script lines) or macro (a saved macro name)");
         const log = [], images = [];
         const imgParts = () => images.flatMap((x) => [text(x.label), x.part]);
+        const me = asName(a);
+        const hb = me ? setInterval(() => {
+          try {
+            const l = readLease();
+            if (l && l.holder === me) writeLease(me, leaseTtlMs, l.since);
+          } catch {
+          }
+        }, Math.max(2e3, Math.floor(leaseTtlMs / 4))) : null;
         try {
           await runScript(src, { ...a.vars ?? {} }, a.macro ? 1 : 0, log, images);
         } catch (e) {
           return { content: [text(`script STOPPED at ${e?.message ?? e}
 ${log.join("\n")}`), ...imgParts()], isError: true };
+        } finally {
+          if (hb) clearInterval(hb);
         }
         const parts = [text(`script ok \u2014 ${log.length} steps in ${Date.now() - t0} ms
 ${log.join("\n")}`), ...imgParts()];
@@ -2361,7 +2461,7 @@ BUS (0.8): bus {op:"start", key_file, host?, titles?} forwards watch events + th
 APP PROFILES (0.7): an app profile is the operating manual + keyboard schema for ONE application (contexts, shortcuts with verified flags, named macros). When the app in front has a profile, context says so and lists the keys valid in the current context. app {op:"list"} \xB7 app {op:"show", name} (read it BEFORE driving the app) \xB7 app {op:"run", name, id, vars?} runs a shortcut or macro by id \xB7 after an UNVERIFIED one works, app {op:"verify", name, id}; when something differs, app {op:"note", name, text} \u2014 the profile is how the next agent drives the app faster. Profiles are JSON files in the apps folder of the home (app {op:"save", profile_json} writes one).
 PERCEPTION (macOS apps \u2014 nexus-sense scan/grab parity): scan {app?, window?, filter?: {role?, hasText?, interactive?}, depth?, max?} (cost grows with the element count \u2014 on macOS 11 about 0.15\u20130.25 s per element; big windows: pass window + depth 3\u20135 + a filter up front) lists the window's accessibility elements as refs e1\u2026eN with role, title, value and screenshot-px center \u2014 read text and find controls WITHOUT screenshots; grab {ref | coordinate} returns one element's full details (complete value text, enabled, children); press {ref} activates it via AXPress (works even when covered; falls back to a center click); set_value {ref, text} writes a text field directly and verifies by reading it back (no typing, no dropped keys); clicks also take ref. Prefer scan \u2192 press/set_value over screenshot \u2192 coordinates. INSIDE A WINDOWS VM (macOS accessibility cannot see guest controls): guest_scan {window?, filter?} / guest_grab {ref} / guest_press {ref} / guest_set_value {ref, text} / guest_windows / guest_focus {window} / guest_ping talk to the in-guest helper (guest/nexus-guest-uia.ps1, Windows UI Automation, started once inside the VM; refs g1\u2026gN; positions are GUEST pixels \u2014 on a Retina host they can be 2\xD7 the host screenshot pixels, so prefer guest_press/guest_set_value, which need no coordinates). Some apps draw custom widgets with no UI Automation controls (FXCM Trading Station: guest_scan shows only anonymous panes) \u2014 drive those by screenshot + keyboard/macros; the helper shines on native dialogs (Run, Save As, Explorer). On Windows 7 guests many controls are MSAA-bridged: role shows as Pane (the row then shows the class, e.g. Pane[Edit]; filter {interactive:true} matches by class too) and they expose NO UI Automation patterns \u2014 so guest PERCEPTION = names / classes / automation ids, guest ACTION = keyboard (focus the window, Tab / Alt+letter / accelerators, type) rather than guest_press/guest_set_value. Refs (e\u2026 and g\u2026) survive a restart: the last scan of each kind is kept in the session home. Without the helper there: screenshot/zoom + keyboard/macros.
 Actions (Anthropic computer-use names): screenshot \xB7 info \xB7 left_click/right_click/middle_click/double_click/triple_click {coordinate} \xB7 mouse_move {coordinate} \xB7 left_click_drag {start_coordinate, coordinate} \xB7 scroll {coordinate?, scroll_direction, scroll_amount} (with a coordinate it scrolls the PANE UNDER THAT POINT \u2014 grids, lists, side panels) \xB7 fill_field {coordinate, text, select?, escape_first?, commit_key?, type_via?, char_delay_ms?} \u2014 PREFERRED for any input box, ONE call: click + select + type + commit, returns a zoom of the field. DATE/TIME FIELDS: never page through a calendar \u2014 fill_field on the field's text with the date in the format the field displays (escape_first:true if a calendar pops up, char_delay_ms 40\u201360, commit_key "Tab"; segmented pickers advance on '/' or Right) \xB7 type {text, type_via?: "paste", char_delay_ms?} (if characters drop or garble \u2014 VMs, remote desktops, legacy apps \u2014 use type_via:"paste", or char_delay_ms 40\u201380) \xB7 key {text: "Return" | "cmd+space" | "ctrl+shift+t", space-separated for a sequence} \xB7 cursor_position \xB7 wait {duration s} \xB7 zoom {region [x1,y1,x2,y2]} (read small text) \xB7 launch {app} (allow-listed) \xB7 windows (list) \xB7 focus_window {window} \xB7 stats {since_min?} (per-action counts, errors, p50/p95 ms from the audit log \u2014 attach to feedback).
-Mutating actions return a fresh screenshot (screenshot:false to skip). Known limits: in Parallels Coherence the guest's windows are not listed by "windows" \u2014 drive them by screenshot; a click can surface a background window (pass report_front:true to see which app is in front). Use ONE persistent home for a whole session \u2014 the failsafe stop file and the audit log (stats) live there. The operator can stop you at any time (failsafe spot \u2014 see info); if an action says STOPPED or FAILSAFE, stop and report.`;
+Mutating actions return a fresh screenshot (screenshot:false to skip). TYPE GUARD: every screenshot reports the front window ("front: \u2026"); type REFUSES when the front window changed since your last screenshot (allow_front_change:true overrides), and with expect_front:"regex" refuses unless the front window matches \u2014 use it when typing into the Windows guest, where a click can raise another guest window. Known limits: in Parallels Coherence the guest's windows are not listed by "windows" \u2014 drive them by screenshot; a click can surface a background window (pass report_front:true to see which app is in front). Use ONE persistent home for a whole session \u2014 the failsafe stop file and the audit log (stats) live there. The operator can stop you at any time (failsafe spot \u2014 see info); if an action says STOPPED or FAILSAFE, stop and report.`;
 function registerDesktopTool(server, home) {
   const mode = desktopMode();
   if (!mode) return null;
@@ -2410,7 +2510,8 @@ function registerDesktopTool(server, home) {
       "app",
       "bus",
       "osa",
-      "macshortcut"
+      "macshortcut",
+      "lease"
     ]),
     source: z.string().optional().describe("osa: the AppleScript (default) or JXA source"),
     lang: z.enum(["applescript", "jxa"]).optional().describe("osa: script language (default applescript)"),
@@ -2429,7 +2530,7 @@ function registerDesktopTool(server, home) {
     top: z.string().optional().describe('menu list: only this top-level menu (faster), e.g. "File"'),
     include_recent: z.boolean().optional().describe("menu list: also list Open Recent / Recent Items (personal file names; slow) \u2014 default hidden"),
     path: z.union([z.array(z.string()), z.string()]).optional().describe('menu: ["File","Export","History"] or "File > Export > History"'),
-    op: z.enum(["set", "list", "remove", "save", "show", "delete", "validate", "start", "stop", "status", "events", "run", "verify", "note", "flush"]).optional().describe("shortcut: set|list|remove; macro: save|list|show|delete|validate; watch: start|stop|status|events; app: list|show|run|verify|note|save; bus: start|stop|status|flush"),
+    op: z.enum(["set", "list", "remove", "save", "show", "delete", "validate", "start", "stop", "status", "events", "run", "verify", "note", "flush", "acquire", "release"]).optional().describe("shortcut: set|list|remove; macro: save|list|show|delete|validate; watch: start|stop|status|events; app: list|show|run|verify|note|save; bus: start|stop|status|flush"),
     key_file: z.string().optional().describe("bus start: path to a 0600 file holding the user's nrl_ relay key (allowed_tools must include desktop_events)"),
     url: z.string().optional().describe("bus start: relay base URL (default https://relay.spitfire-products.com)"),
     host: z.string().optional().describe("bus start: this machine's name in the SPA (default: hostname)"),
@@ -2452,10 +2553,14 @@ function registerDesktopTool(server, home) {
     live_menus: z.boolean().optional().describe("run validate / macro validate: false = skip reading the app's live menu tree (macOS)"),
     vars: z.record(z.string(), z.string()).optional().describe("run: variables for ${name} in the script/macro"),
     description: z.string().optional().describe("macro save: what it does (shown by macro list)"),
+    as: z.string().optional().describe("0.12.0 lease: YOUR agent name (letters, digits, . _ -). Naming yourself on any acting call takes/renews a short lease on the screen; another named agent is refused while it lives. Omit to behave as before."),
+    ttl_s: z.number().optional().describe("lease acquire: lease length in seconds (15-900, default 120; every acting call renews it)"),
     select: z.enum(["triple_click", "double_click", "select_all", "none"]).optional().describe("fill_field: how to select the existing value (default triple_click; select_all = click + select-all key)"),
     select_all_key: z.string().optional().describe("fill_field: select-all combo (default cmd+a on macOS, ctrl+a elsewhere)"),
     escape_first: z.boolean().optional().describe("fill_field: press Escape after clicking (closes a calendar/dropdown popup), then select-all"),
     commit_key: z.string().optional().describe('fill_field: key to commit after typing, e.g. "Tab" or "Return"; omit or "none" = leave the value uncommitted'),
+    expect_front: z.string().optional().describe('type: refuse unless the current front window (host app \u2014 title, and "guest: proc \u2014 title" for the Windows guest) matches this case-insensitive regex, e.g. "cmd.exe|Command Prompt"'),
+    allow_front_change: z.boolean().optional().describe("type: type even though the front window changed since the last screenshot (the guard refuses by default)"),
     type_via: z.enum(["keys", "paste"]).optional().describe('type: "paste" = clipboard + paste key (most reliable into VMs / remote desktops / legacy apps; clipboard restored); default keys'),
     char_delay_ms: z.number().int().min(0).max(500).optional().describe("type via keys: pause between characters (try 40\u201380 when characters drop)"),
     paste_key: z.string().optional().describe("type via paste: the paste combo (default cmd+v; a Windows VM in Coherence usually maps cmd+v \u2192 ctrl+v)"),
@@ -2508,4 +2613,4 @@ export {
   createDesktop,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-JC4PD4HN.js.map
+//# sourceMappingURL=chunk-VNO53C6D.js.map

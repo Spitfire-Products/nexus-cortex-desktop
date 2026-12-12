@@ -1,6 +1,6 @@
 import {
   createDesktopMCP
-} from "./chunk-E3EEDYVQ.js";
+} from "./chunk-LKTFOFTC.js";
 import {
   AX_INTERACTIVE,
   GUEST_INTERACTIVE_CLASS,
@@ -27,7 +27,7 @@ import {
   stripShortcutsNoise,
   x11Backend,
   xdoKey
-} from "./chunk-JC4PD4HN.js";
+} from "./chunk-VNO53C6D.js";
 import "./chunk-ZQPMRQT4.js";
 export {
   AX_INTERACTIVE,

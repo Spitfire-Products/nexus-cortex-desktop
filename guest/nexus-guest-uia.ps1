@@ -12,7 +12,7 @@ param(
   [int]$PollMs = 150,
   [int]$MaxNodes = 600
 )
-$VERSION = '0.11.6'
+$VERSION = '0.12.1'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes

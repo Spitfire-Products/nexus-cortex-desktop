@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
 // Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
 /**
- * macOS native automation (0.11.0; plan browser-desktop-surfaces-plan-2026-11-12 §5c items 4–5; formats measured on the m2, macOS 15.3.1,
- * agent-home knowledge/m2-native-automation/REPORT.md):
+ * macOS native automation (0.11.0; plan browser-desktop-surfaces-plan-2026-11-12 §5c items 4–5; formats measured on macOS 15.3.1):
  *  - osa: AppleScript / JXA — compile with osacompile (validate), run with osascript; errors parsed into position + error number + a hint.
  *  - shortcuts: list / run the user's EXISTING Shortcuts through the `shortcuts` CLI (no headless create/import exists; importing needs the
  *    user's "Add Shortcut" click). Exit code is the only reliable signal: `shortcuts` prints Obj-C runtime noise on stderr every time.
