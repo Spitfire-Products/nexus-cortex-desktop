@@ -31,7 +31,7 @@ export const HOTKEYS: Record<string, { mac?: string; win?: string; note?: string
   file_menu: { win: 'alt+f' }, edit_menu: { win: 'alt+e' }, view_menu: { win: 'alt+v' },
   dock: { mac: 'ctrl+F3' },
   // Finder + every Open/Save dialog
-  go_to_folder: { mac: 'cmd+shift+g', note: 'in Finder AND in any Open/Save dialog: type a path + Return — skips all folder clicking' },
+  go_to_folder: { mac: 'cmd+shift+g', note: 'in Finder AND in any Open/Save dialog: type a path + Return — skips all folder clicking. File-picker flow: cmd+shift+g, type the path, Return, then the panel\'s Open/Upload button and a browser confirm sheet may each need one click (Return did not confirm). A native open panel shows the last-used folder\'s file names in screenshots (can be personal files)' },
   dialog_path: { win: 'alt+d', note: 'win Open/Save dialogs and Explorer: focus the address/path box; or type a full path into File name' },
   show_hidden_files: { mac: 'cmd+shift+.' },
   finder_home: { mac: 'cmd+shift+h' }, finder_desktop: { mac: 'cmd+shift+d' }, finder_apps: { mac: 'cmd+shift+a' },

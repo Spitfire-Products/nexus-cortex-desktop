@@ -1,5 +1,6 @@
 import {
   AX_INTERACTIVE,
+  DESKTOP_VERSION,
   GUEST_INTERACTIVE_CLASS,
   GUEST_INTERACTIVE_ROLES,
   asLiteral,
@@ -16,13 +17,15 @@ import {
   mergeLight,
   normRegion,
   parseCombo,
+  readInstalledVersion,
   registerDesktopTool,
   x11Backend,
   xdoKey
-} from "./chunk-VNO53C6D.js";
-import "./chunk-ZQPMRQT4.js";
+} from "./chunk-TT4OUVGT.js";
+import "./chunk-75EWVB66.js";
 export {
   AX_INTERACTIVE,
+  DESKTOP_VERSION,
   GUEST_INTERACTIVE_CLASS,
   GUEST_INTERACTIVE_ROLES,
   asLiteral,
@@ -39,6 +42,7 @@ export {
   mergeLight,
   normRegion,
   parseCombo,
+  readInstalledVersion,
   registerDesktopTool,
   x11Backend,
   xdoKey

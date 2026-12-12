@@ -70,6 +70,35 @@ Restart that app afterwards. `cliclick` is optional on macOS 12 and later, where
 Coordinates are pixels in the screenshot the tool returned. Screenshots are scaled to `NEXUS_BROWSER_DESKTOP_MAX_WIDTH` (default 1280),
 and the tool maps clicks back to the screen, including on Retina displays.
 
+## Native file pickers (open / upload panels)
+
+The flow that works, with one click at the end: `hotkey go_to_folder` (cmd+shift+g) → `type` the folder path → `Return` → click the
+panel's **Open** / **Upload** button → a browser confirm sheet ("Upload N files to this site?") may need one more click. `Return` did not
+confirm either of those, so budget two clicks. A `file_dialog` script op is not built yet.
+
+**Warning:** a native open panel opens on the **last-used folder** and shows its file names in every screenshot until you navigate away,
+which can be personal files. Go to the folder first and treat that first screenshot as sensitive.
+
+## Version, focus and settling (0.12.2)
+
+- `nexus-desktop --version` prints the version without `NEXUS_DESKTOP` being set.
+- `info` and `stats` report `running` (the code this process loaded) and `installed` (the `package.json` on disk, re-read at each call).
+  When they differ the result adds: "a newer version is installed — reconnect the MCP server to load it".
+- `focus_window` and `launch` verify the front app afterwards (macOS) and return an error, with the reason, when it did not come to the
+  front. `focus_window` tries System Events first, then `tell application "<name>" to activate`. A full-screen or Coherence-mode VM window
+  has no accessibility window, so keys cannot focus it; use `open -a "Parallels Desktop"` or activate the VM app by name, or click it once
+  (a click on a live VM needs the operator's go).
+- `settle_until_change:true` on any mutating action polls the front window and a small screenshot hash until the screen differs from
+  before the action (up to `settle_ms`, default 1500, at most 5000) and reports `settled: changed` or `settled: timeout`.
+
+## Changes
+
+- **0.12.2** — a refused click now says the pointer was moved (not "Accessibility") once any input has landed in the run; the front-window
+  type guard mentions `expect_front`; `--version` works without `NEXUS_DESKTOP`; `info`/`stats` show running vs installed version;
+  `focus_window`/`launch` verify the result; the start banner says how to switch modes; `settle_until_change`; file-picker flow documented.
+- **0.12.1** — a named `run` renews its lease while it runs, so a long `wait` no longer lapses it.
+- **0.12.0** — screen lease (`as:"<agent>"`, `lease` action) so two agents do not drive the screen at once.
+
 ## Safety rules the tool enforces
 
 - **Off by default.** Real-screen mode is enabled only by you, at a terminal, with a typed confirmation, and never from a container or script.

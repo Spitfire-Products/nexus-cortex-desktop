@@ -660,4 +660,90 @@ if (!fs.existsSync(mcpServer)) console.log(`SKIP MCP-layer check: ${mcpServer} n
   const rb = await L2.handle({ action: 'left_click', x: 10, y: 10, as: 'other' });
   ok(rb.isError && /IN USE by "scripter"/.test(rb.content[0].text), 'lease 0.12.1: another agent is refused right after the long script');
   delete process.env.NEXUS_DESKTOP_LEASE_TTL_S; }
+// ══ 0.12.2 (field batch 2, 12-11) ══
+const pkgDir = new URL('..', import.meta.url).pathname; const pkgVer = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).version;
+const mk = (backend, extra = {}) => createDesktop({ mode: 'real', home: fs.mkdtempSync(path.join(os.tmpdir(), 'desk122-')), backend, maxWidth: 1280, ...extra });
+const logRows = dd => fs.readFileSync(dd.logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+// item 1: stale-cursor refusal — Accessibility hint only when no input has EVER landed in this server's life
+{ let c = { x: 10, y: 10 }; let drift = false;
+  const mv = { ...fake, move: async p => { c = drift ? { x: p.x - 51, y: p.y } : p; }, click: async p => { c = drift ? { x: p.x - 51, y: p.y } : p; }, cursor: async () => c };
+  const dm = mk(mv);
+  let x = await dm.handle({ action: 'left_click', coordinate: [300, 300], screenshot: false }); ok(!x.isError, '0.12.2 #1: a first click that lands works');
+  drift = true;
+  x = await dm.handle({ action: 'left_click', coordinate: [400, 300], screenshot: false });
+  const t = x.content[0].text;
+  ok(x.isError && /cursor is at/.test(t) && !/Accessibility/.test(t) && /moved/.test(t) && /fresh screenshot/.test(t) && /retry/.test(t), `0.12.2 #1b: input worked before → "pointer was moved", no Accessibility hint (${t.slice(0, 150)})`);
+  ok(logRows(dm).at(-1).err_class === 'cursor_moved', '0.12.2 #1b: audit error class cursor_moved (not input_ignored)');
+  const dead2 = { ...fake, move: async () => {}, click: async () => {}, cursor: async () => ({ x: 7, y: 7 }) };
+  const dd2 = mk(dead2); x = await dd2.handle({ action: 'left_click', coordinate: [300, 300], screenshot: false });
+  ok(x.isError && /Accessibility/.test(x.content[0].text) && /input was ignored/.test(x.content[0].text) && logRows(dd2).at(-1).err_class !== 'cursor_moved', '0.12.2 #1a: no input ever landed → the Accessibility hint stays');
+  drift = false; x = await dm.handle({ action: 'left_click', coordinate: [420, 300], screenshot: false }); ok(!x.isError, '0.12.2 #1: after a drift error a retry that lands works'); }
+// item 2: front-window guard text names expect_front
+{ let front = 'App A'; const tg = { ...fake, state: async () => ({ app: front, window: 'w', windows: [], apps: [front] }) };
+  const dg = mk(tg); await dg.handle({ action: 'screenshot' }); front = 'App B';
+  const x = await dg.handle({ action: 'type', text: 'z', screenshot: false });
+  ok(x.isError && /front window changed since your last screenshot/.test(x.content[0].text) && /or pass expect_front=<regex>/.test(x.content[0].text), `0.12.2 #2: guard message offers expect_front (${x.content[0].text.slice(-90)})`); }
+// item 3: version visibility
+{ const { spawnSync } = await import('node:child_process');
+  const env = { ...process.env }; delete env.NEXUS_DESKTOP; delete env.NEXUS_BROWSER_DESKTOP;
+  const v = spawnSync('node', [path.join(pkgDir, 'dist/server.js'), '--version'], { env, encoding: 'utf8', timeout: 20000 });
+  ok(v.status === 0 && v.stdout.trim() === `nexus-desktop ${pkgVer}`, `0.12.2 #3: nexus-desktop --version prints the version with NEXUS_DESKTOP unset (${JSON.stringify(v.stdout)} exit ${v.status})`);
+  const v2 = spawnSync('node', [path.join(pkgDir, 'dist/server.js')], { env, encoding: 'utf8', timeout: 20000 });
+  ok(v2.status === 2 && /NEXUS_DESKTOP is not set/.test(v2.stderr), '0.12.2 #3: without --version and without NEXUS_DESKTOP the server still refuses to start');
+  const pj = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pj-')), 'package.json'); fs.writeFileSync(pj, JSON.stringify({ version: pkgVer }));
+  const dv = mk(fake, { packageJson: pj });
+  let x = await dv.handle({ action: 'info' }); const ij = JSON.parse(x.content[0].text); const joined = x.content.map(c => c.text ?? '').join('\n');
+  ok(ij.running === pkgVer && ij.installed === pkgVer && /running: .*installed: /.test(joined) && !/newer version is installed/.test(joined) && x.content.some(c => /^@nexus-cortex\/desktop \d+\.\d+\.\d+ /.test(c.text ?? '')), '0.12.2 #3: info reports running + installed, plain version line kept, no warning when equal');
+  fs.writeFileSync(pj, JSON.stringify({ version: '99.1.0' }));   // package replaced on disk while the process runs
+  x = await dv.handle({ action: 'info' }); const j2 = x.content.map(c => c.text ?? '').join('\n');
+  ok(JSON.parse(x.content[0].text).installed === '99.1.0' && JSON.parse(x.content[0].text).running === pkgVer && /a newer version is installed — reconnect the MCP server to load it/.test(j2), '0.12.2 #3: info re-reads the installed version at call time and says to reconnect');
+  x = await dv.handle({ action: 'stats' }); const s2 = x.content.map(c => c.text ?? '').join('\n');
+  ok(JSON.parse(x.content[0].text).installed === '99.1.0' && JSON.parse(x.content[0].text).running === pkgVer && /a newer version is installed — reconnect the MCP server to load it/.test(s2), '0.12.2 #3: stats reports running/installed + the same reconnect line');
+  fs.writeFileSync(pj, JSON.stringify({ version: pkgVer })); x = await dv.handle({ action: 'stats' }); ok(!/newer version/.test(x.content.map(c => c.text ?? '').join('\n')), '0.12.2 #3: stats silent when running = installed');
+  const mcpSrc = fs.readFileSync(path.join(pkgDir, 'src/mcp.ts'), 'utf8'); const dsrc = fs.readFileSync(path.join(pkgDir, 'src/desktop.ts'), 'utf8');
+  ok(new RegExp(`name: 'nexus-desktop', version: '${pkgVer.replace(/\./g, '\\.')}'`).test(mcpSrc) && new RegExp(`const VERSION = '${pkgVer.replace(/\./g, '\\.')}'`).test(dsrc), `0.12.2 #8: mcp.ts and desktop.ts version constants equal package.json (${pkgVer})`); }
+// item 4: focus_window / launch verify the front app (macOS paths via the injected backend)
+{ let front = 'iTerm2'; const acted = []; const base = { ...fake, name: 'macos (fake)', frontApp: async () => front };
+  let d1 = mk({ ...base, focus: async t => { acted.push(`se:${t}`); front = t; } });
+  let x = await d1.handle({ action: 'focus_window', window: 'TextEdit', screenshot: false }); ok(!x.isError && /front app now "TextEdit"/.test(x.content[0].text), `0.12.2 #4: focus that works → ok (${x.content[0].text})`);
+  front = 'iTerm2'; acted.length = 0;
+  d1 = mk({ ...base, focus: async t => { acted.push(`se:${t}`); }, activateApp: async n => { acted.push(`act:${n}`); front = n; } });
+  x = await d1.handle({ action: 'focus_window', app: 'Safari', screenshot: false });
+  ok(!x.isError && acted.join() === 'se:Safari,act:Safari', `0.12.2 #4: System Events path leaves the front unchanged → activate by app name → re-check → ok (${acted})`);
+  front = 'iTerm2'; acted.length = 0;
+  d1 = mk({ ...base, focus: async t => { acted.push(`se:${t}`); }, activateApp: async n => { acted.push(`act:${n}`); } });
+  x = await d1.handle({ action: 'focus_window', window: 'Safari', screenshot: false });
+  ok(x.isError && /still "iTerm2"/.test(x.content[0].text) && /Safari/.test(x.content[0].text) && !/cannot be focused by the keyboard/.test(x.content[0].text) && logRows(d1).at(-1).ok === false, `0.12.2 #4: nothing changes the front → ok:false with the reason (${x.content[0].text.slice(0, 160)})`);
+  front = 'iTerm2'; acted.length = 0;
+  d1 = mk({ ...base, windows: async () => 'iTerm2\tmain\t0,0 100x100', focus: async t => { acted.push(`se:${t}`); }, activateApp: async n => { acted.push(`act:${n}`); } });
+  x = await d1.handle({ action: 'focus_window', window: 'prl_vm_app', screenshot: false }); const vt = x.content[0].text;
+  ok(x.isError && /cannot be focused by the keyboard\/accessibility path/.test(vt) && /open -a "Parallels Desktop"/.test(vt) && /click/.test(vt) && /operator's go/.test(vt) && /prl_vm_app/.test(vt), `0.12.2 #4: full-screen/Coherence VM (no AX window) → clear message with the options (${vt.slice(0, 120)})`);
+  ok(acted.includes('act:prl_vm_app') && acted.includes('act:Parallels Desktop'), `0.12.2 #4: VM process name also tried as the app name (${acted})`);
+  front = 'iTerm2'; d1 = mk({ ...base, launch: async a => { front = a; } });
+  x = await d1.handle({ action: 'launch', app: 'TextEdit', screenshot: false }); ok(!x.isError, '0.12.2 #4: launch that brings the app to the front → ok');
+  front = 'iTerm2'; d1 = mk({ ...base, launch: async () => {} });
+  x = await d1.handle({ action: 'launch', app: 'TextEdit', screenshot: false }); ok(x.isError && /did not come to the front/.test(x.content[0].text) && logRows(d1).at(-1).ok === false, `0.12.2 #4: launch that leaves the front unchanged → ok:false (${x.content[0].text.slice(0, 140)})`);
+  d1 = mk(fake); x = await d1.handle({ action: 'focus_window', window: 'w1', screenshot: false }); ok(!x.isError, '0.12.2 #4: a backend without frontApp (X11) behaves as before'); }
+// item 5: start banner
+{ const writes = []; const ow = process.stderr.write.bind(process.stderr); process.stderr.write = (s, ...r) => { writes.push(String(s)); return true; };
+  const prev = process.env.NEXUS_DESKTOP; process.env.NEXUS_DESKTOP = 'virtual';
+  try { const { registerDesktopTool } = await import('../dist/desktop.js'); registerDesktopTool({ tool() {} }, fs.mkdtempSync(path.join(os.tmpdir(), 'banner-'))); }
+  finally { process.stderr.write = ow; if (prev === undefined) delete process.env.NEXUS_DESKTOP; else process.env.NEXUS_DESKTOP = prev; }
+  const line = writes.find(w => w.includes('desktop tool ON')) ?? '';
+  ok(/^\[nexus-browser\] desktop tool ON \(virtual, [^)]+\); stop file /.test(line) && /mode comes from NEXUS_DESKTOP \(cortex desktop enable --real \| --virtual\)/.test(line), `0.12.2 #5: banner keeps its start and says how to switch modes (${line.trim().slice(0, 200)})`); }
+// item 6: settle_until_change
+{ let pic = 'A'; let caps = 0; const sf = { ...fake, capture: async (w, h) => { caps++; return Buffer.from(`${pic}${w}x${h}`); }, click: async p => { cur = p; setTimeout(() => { pic = 'B'; }, 400); } };
+  const ds = mk(sf); const t0 = Date.now();
+  let x = await ds.handle({ action: 'left_click', coordinate: [100, 100], settle_until_change: true });
+  const dt = Date.now() - t0; ok(!x.isError && /settled: changed/.test(x.content[0].text) && dt < 1400 && dt >= 300, `0.12.2 #6: polls until the screen differs → "settled: changed" (${dt} ms; ${x.content[0].text.slice(0, 100)})`);
+  const shotImg = Buffer.from(x.content[1].data, 'base64').toString(); ok(shotImg.startsWith('B'), '0.12.2 #6: the returned screenshot is the NEW state');
+  pic = 'A'; const t1 = Date.now(); x = await ds.handle({ action: 'key', text: 'Return', settle_until_change: true, settle_ms: 500 });
+  const dt1 = Date.now() - t1; ok(/settled: timeout/.test(x.content[0].text) && dt1 >= 450 && dt1 < 1500, `0.12.2 #6: nothing changes → "settled: timeout" after settle_ms (${dt1} ms)`);
+  x = await ds.handle({ action: 'key', text: 'Return', settle_ms: 100 }); ok(!/settled:/.test(x.content[0].text), '0.12.2 #6: without the parameter the behaviour is unchanged (no settled line)');
+  x = await ds.handle({ action: 'key', text: 'Return', settle_until_change: true, settle_ms: 100, screenshot: false }); ok(!x.isError && !/settled:/.test(x.content[0].text), '0.12.2 #6: screenshot:false skips the wait'); }
+// item 7: docs
+{ const readme = fs.readFileSync(path.join(pkgDir, 'README.md'), 'utf8'); const dsrc = fs.readFileSync(path.join(pkgDir, 'src/desktop.ts'), 'utf8'); const ssrc = fs.readFileSync(path.join(pkgDir, 'src/desktop-script.ts'), 'utf8');
+  for (const [nm, s] of [['README', readme], ['tool description', dsrc], ['hotkey catalog', ssrc]]) ok(/last-used folder/i.test(s) && /go_to_folder|cmd\+shift\+g/i.test(s), `0.12.2 #7: ${nm} documents the file-picker flow + last-used-folder warning`);
+  ok(/Upload/.test(readme) && /confirm/i.test(readme) && /Return/.test(readme), '0.12.2 #7: README spells the flow (go to folder, path, Return, Open/Upload button, confirm sheet)');
+  ok(/0\.12\.2/.test(readme), '0.12.2 #8: README has a 0.12.2 entry'); }
 console.log(fail ? `${fail} FAILED` : 'ALL PASS'); process.exit(fail ? 1 : 0);

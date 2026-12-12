@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import {
   createDesktopMCP
-} from "./chunk-LKTFOFTC.js";
-import "./chunk-VNO53C6D.js";
-import "./chunk-ZQPMRQT4.js";
+} from "./chunk-72FMNAWH.js";
+import {
+  DESKTOP_VERSION
+} from "./chunk-TT4OUVGT.js";
+import "./chunk-75EWVB66.js";
 
 // src/stdio-guard.ts
 var toErr = (...a) => {
@@ -16,6 +18,13 @@ console.debug = toErr;
 
 // src/server.ts
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+var argv = process.argv.slice(2);
+if (argv.includes("--version") || argv.includes("-v") || argv.includes("-V")) {
+  process.stdout.write(`nexus-desktop ${DESKTOP_VERSION}
+`, () => process.exit(0));
+  await new Promise(() => {
+  });
+}
 var made;
 try {
   made = await createDesktopMCP();

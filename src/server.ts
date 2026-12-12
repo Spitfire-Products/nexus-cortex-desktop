@@ -6,6 +6,11 @@
 import './stdio-guard.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createDesktopMCP } from './mcp.js';
+import { DESKTOP_VERSION } from './desktop.js';
+
+// 0.12.2: `nexus-desktop --version` prints the version and exits — it must work without NEXUS_DESKTOP (a version check is not "turning the desktop on")
+const argv = process.argv.slice(2);
+if (argv.includes('--version') || argv.includes('-v') || argv.includes('-V')) { process.stdout.write(`nexus-desktop ${DESKTOP_VERSION}\n`, () => process.exit(0)); await new Promise(() => {}); }
 
 let made: Awaited<ReturnType<typeof createDesktopMCP>>;
 try { made = await createDesktopMCP(); }
