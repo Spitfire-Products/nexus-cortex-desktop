@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import {
-  createDesktopMCP
-} from "./chunk-72FMNAWH.js";
+  createDesktopMCP,
+  runPermissionsCli
+} from "./chunk-44PJ73GK.js";
 import {
   DESKTOP_VERSION
-} from "./chunk-TT4OUVGT.js";
-import "./chunk-75EWVB66.js";
+} from "./chunk-BY52HTTU.js";
+import "./chunk-YBLGV5VT.js";
+import "./chunk-CLVSPNLT.js";
 
 // src/stdio-guard.ts
 var toErr = (...a) => {
@@ -25,6 +27,8 @@ if (argv.includes("--version") || argv.includes("-v") || argv.includes("-V")) {
   await new Promise(() => {
   });
 }
+var permCode = await runPermissionsCli(argv);
+if (permCode !== null) process.exit(permCode);
 var made;
 try {
   made = await createDesktopMCP();

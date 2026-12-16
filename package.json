@@ -1,6 +1,6 @@
 {
   "name": "@nexus-cortex/desktop",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "Host-computer control for AI agents: screen, mouse, keyboard, native-app accessibility perception (macOS AX, Windows-guest UI Automation), app profiles and an event feed \u2014 as one MCP tool, `desktop`. Off unless NEXUS_BROWSER_DESKTOP=virtual|real.",
   "type": "module",
   "main": "./dist/index.js",
@@ -8,7 +8,8 @@
     ".": "./dist/index.js",
     "./script": "./dist/desktop-script.js",
     "./package.json": "./package.json",
-    "./bus-daemon": "./dist/desktop-bus-daemon.js"
+    "./bus-daemon": "./dist/desktop-bus-daemon.js",
+    "./permissions": "./dist/permissions.js"
   },
   "files": [
     "dist",
@@ -21,7 +22,7 @@
   "scripts": {
     "build": "rm -rf dist && node build.mjs",
     "clean": "rm -rf dist",
-    "test": "node test/desktop.mjs"
+    "test": "node test/desktop.mjs && node test/permissions.mjs"
   },
   "license": "(AGPL-3.0-only OR LicenseRef-Spitfire-Commercial)",
   "engines": {

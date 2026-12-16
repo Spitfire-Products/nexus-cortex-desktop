@@ -5,3 +5,6 @@ export * from './desktop.js';
 export { createDesktopMCP } from './mcp.js';
 export type { DesktopMCPOptions } from './mcp.js';
 export { parseOsaError, osaHint, stripShortcutsNoise, runOsa, runShortcuts } from './native-mac.js';
+export * from './permissions.js';
+export { runDoctor, runSetupPermissions, runPermissionsCli, permissionStatus, appsNamedInHome, readTargetList, realDeps, SETUP_CONFIRM_PHRASE } from './permissions-cli.js';
+export type { CliDeps } from './permissions-cli.js';

@@ -162,11 +162,12 @@ function parseLine(raw, line) {
       return A({ action: "key", text: rest });
     // 'type -- TEXT' / 'paste -- TEXT' = everything after '-- ' is literal (text that itself starts with '-' — 0.5.1 report)
     case "type": {
-      const om = /^((?:(?:delay=\d+|paste)\s+)+)-- (.*)$/s.exec(rest);
+      const om = /^((?:(?:delay=\d+|paste|enter)\s+)+)-- (.*)$/s.exec(rest);
       if (om) {
         const o = { action: "type", text: unquote(om[2]) };
         for (const opt of om[1].trim().split(/\s+/)) {
           if (opt === "paste") o.type_via = "paste";
+          else if (opt === "enter") o.press_enter = true;
           else o.char_delay_ms = Math.min(500, Number(opt.slice(6)));
         }
         if (!o.text) throw new Error(`line ${line}: type needs text`);
@@ -225,8 +226,11 @@ function parseLine(raw, line) {
     }
     case "launch":
       return A({ action: "launch", app: rest });
-    case "focus":
-      return A({ action: "focus_window", window: rest });
+    case "focus": {
+      const [w, t] = rest.split(/\s*\|\s*/);
+      return t ? A({ action: "focus_window", app: w, title: t }) : A({ action: "focus_window", window: rest });
+    }
+    // 0.13: `focus iTerm2 | build` = the window titled build inside iTerm2
     case "wait":
       return A({ action: "wait", duration: Number(words[0] ?? 1) });
     case "zoom": {
@@ -425,4 +429,4 @@ export {
   validateScript,
   formatValidateReport
 };
-//# sourceMappingURL=chunk-75EWVB66.js.map
+//# sourceMappingURL=chunk-CLVSPNLT.js.map

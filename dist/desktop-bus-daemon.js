@@ -1,8 +1,9 @@
 import {
   createDesktop,
   desktopMode
-} from "./chunk-TT4OUVGT.js";
-import "./chunk-75EWVB66.js";
+} from "./chunk-BY52HTTU.js";
+import "./chunk-YBLGV5VT.js";
+import "./chunk-CLVSPNLT.js";
 
 // src/desktop-bus-daemon.ts
 import fs from "node:fs";

@@ -13,7 +13,7 @@ import {
   substitute,
   unquote,
   validateScript
-} from "./chunk-75EWVB66.js";
+} from "./chunk-CLVSPNLT.js";
 export {
   HOTKEYS,
   MACRO_NAME,

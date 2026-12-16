@@ -1,5 +1,6 @@
 import {
   AX_INTERACTIVE,
+  DESKTOP_PARAMS,
   DESKTOP_VERSION,
   GUEST_INTERACTIVE_CLASS,
   GUEST_INTERACTIVE_ROLES,
@@ -16,15 +17,18 @@ import {
   macKeyScript,
   mergeLight,
   normRegion,
+  normalizeArgs,
   parseCombo,
   readInstalledVersion,
   registerDesktopTool,
   x11Backend,
   xdoKey
-} from "./chunk-TT4OUVGT.js";
-import "./chunk-75EWVB66.js";
+} from "./chunk-BY52HTTU.js";
+import "./chunk-YBLGV5VT.js";
+import "./chunk-CLVSPNLT.js";
 export {
   AX_INTERACTIVE,
+  DESKTOP_PARAMS,
   DESKTOP_VERSION,
   GUEST_INTERACTIVE_CLASS,
   GUEST_INTERACTIVE_ROLES,
@@ -41,6 +45,7 @@ export {
   macKeyScript,
   mergeLight,
   normRegion,
+  normalizeArgs,
   parseCombo,
   readInstalledVersion,
   registerDesktopTool,

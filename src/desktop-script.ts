@@ -102,7 +102,7 @@ export function parseKeyEquivalents(text: string): Record<string, string> {
 //   hotkey NAME [platform=win]        native shortcut by intent (hotkey list:true shows the catalog)
 //   key COMBO [COMBO …]               e.g. key cmd+shift+g        key Tab Tab Return
 //   type [--] TEXT | paste [--] TEXT  rest of the line ('-- ' first = literal, for text starting with '-'); ("…" quotes allowed, \n \t escapes); paste = clipboard (VM-safe)
-//   type [delay=MS] [paste] -- TEXT   options only BEFORE a '-- ' separator (delay = per-character pause for VMs / legacy apps)
+//   type [delay=MS] [paste] [enter] -- TEXT   options only BEFORE a '-- ' separator (delay = per-character pause for VMs / legacy apps; enter = press Return afterwards, as its own key event)
 //   fill X,Y [commit=tab|enter|none] [delay=MS] [escape] [paste] [select=…] -- TEXT
 //   click|dclick|tclick|rclick X,Y    move X,Y    drag X1,Y1 X2,Y2    scroll X,Y DIR [N]
 //   menu File > Export > History [@App]          shortcut App | Menu Item | cmd+opt+e
@@ -147,9 +147,9 @@ export function parseLine(raw: string, line: number): ScriptStep | null {
     // 'type -- TEXT' / 'paste -- TEXT' = everything after '-- ' is literal (text that itself starts with '-' — 0.5.1 report)
     case 'type': {
       // 0.7.0: options before the -- separator (field: the TS macros wrote "type delay=25 -- PATH" and 0.6 typed "delay=25 -- " literally)
-      const om = /^((?:(?:delay=\d+|paste)\s+)+)-- (.*)$/s.exec(rest);
+      const om = /^((?:(?:delay=\d+|paste|enter)\s+)+)-- (.*)$/s.exec(rest);
       if (om) { const o: any = { action: 'type', text: unquote(om[2]) };
-        for (const opt of om[1].trim().split(/\s+/)) { if (opt === 'paste') o.type_via = 'paste'; else o.char_delay_ms = Math.min(500, Number(opt.slice(6))); }
+        for (const opt of om[1].trim().split(/\s+/)) { if (opt === 'paste') o.type_via = 'paste'; else if (opt === 'enter') o.press_enter = true; else o.char_delay_ms = Math.min(500, Number(opt.slice(6))); }
         if (!o.text) throw new Error(`line ${line}: type needs text`); return A(o); }
       const tx = rest.startsWith('-- ') ? rest.slice(3) : rest; if (!tx) throw new Error(`line ${line}: type needs text`); return A({ action: 'type', text: unquote(tx) }); }
     case 'paste': { const tx = rest.startsWith('-- ') ? rest.slice(3) : rest; if (!tx) throw new Error(`line ${line}: paste needs text`); return A({ action: 'type', text: unquote(tx), type_via: 'paste' }); }
@@ -188,7 +188,7 @@ export function parseLine(raw: string, line: number): ScriptStep | null {
       return A({ action: 'shortcut', op: 'set', app, menu_item: item.includes('>') ? item.split('>').map(s => s.trim()) : item, keys });
     }
     case 'launch': return A({ action: 'launch', app: rest });
-    case 'focus': return A({ action: 'focus_window', window: rest });
+    case 'focus': { const [w, t] = rest.split(/\s*\|\s*/); return t ? A({ action: 'focus_window', app: w, title: t }) : A({ action: 'focus_window', window: rest }); }   // 0.13: `focus iTerm2 | build` = the window titled build inside iTerm2
     case 'wait': return A({ action: 'wait', duration: Number(words[0] ?? 1) });
     case 'zoom': { const n = (words[0] ?? '').split(',').map(Number); if (n.length !== 4 || !n.every(Number.isFinite)) throw new Error(`line ${line}: zoom X1,Y1,X2,Y2`); return A({ action: 'zoom', region: n }); }
     case 'screenshot': return A({ action: 'screenshot' });
