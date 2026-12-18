@@ -1,9 +1,18 @@
 import {
   createDesktop,
   desktopMode
-} from "./chunk-BY52HTTU.js";
-import "./chunk-YBLGV5VT.js";
-import "./chunk-CLVSPNLT.js";
+} from "./chunk-2KJXHEWW.js";
+import "./chunk-45N44FP4.js";
+import "./chunk-CPRI7VOQ.js";
+import "./chunk-FLF4ONSE.js";
+import "./chunk-6E2EHLG5.js";
+import "./chunk-23Q37KDF.js";
+import "./chunk-QWO5KP3L.js";
+import "./chunk-7VHLKR6G.js";
+import "./chunk-P5DNUXZQ.js";
+import "./chunk-BQPZAF37.js";
+import "./chunk-Y6MQZVKC.js";
+import "./chunk-QX2ZTZWU.js";
 
 // src/desktop-bus-daemon.ts
 import fs from "node:fs";

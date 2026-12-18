@@ -4,34 +4,60 @@ import {
   DESKTOP_VERSION,
   GUEST_INTERACTIVE_CLASS,
   GUEST_INTERACTIVE_ROLES,
+  MAC_HASH_DEFAULT_FORMAT,
+  X11_SLOW_APPS_DEFAULT,
   asLiteral,
   createDesktop,
   desktopMode,
-  diffState,
   fixMojibake,
   fmtEvent,
   guestInteractive,
   guestRole,
-  isDialogWin,
+  macAxWindowRead,
   macBackend,
+  macHashFormats,
   macKeyScript,
-  mergeLight,
   normRegion,
   normalizeArgs,
   parseCombo,
   readInstalledVersion,
   registerDesktopTool,
   x11Backend,
-  xdoKey
-} from "./chunk-BY52HTTU.js";
-import "./chunk-YBLGV5VT.js";
-import "./chunk-CLVSPNLT.js";
+  x11TypeDelay,
+  xdoKey,
+  xwdHash
+} from "./chunk-2KJXHEWW.js";
+import "./chunk-45N44FP4.js";
+import "./chunk-CPRI7VOQ.js";
+import {
+  diffState,
+  isDialogWin,
+  mergeLight,
+  regionId,
+  stateDelta,
+  toDesktopState
+} from "./chunk-FLF4ONSE.js";
+import {
+  CAPABILITIES,
+  CAPABILITY_TABLE
+} from "./chunk-6E2EHLG5.js";
+import "./chunk-23Q37KDF.js";
+import "./chunk-QWO5KP3L.js";
+import "./chunk-7VHLKR6G.js";
+import "./chunk-P5DNUXZQ.js";
+import "./chunk-BQPZAF37.js";
+import "./chunk-Y6MQZVKC.js";
+import "./chunk-QX2ZTZWU.js";
 export {
   AX_INTERACTIVE,
+  CAPABILITIES,
+  CAPABILITY_TABLE,
   DESKTOP_PARAMS,
   DESKTOP_VERSION,
   GUEST_INTERACTIVE_CLASS,
   GUEST_INTERACTIVE_ROLES,
+  MAC_HASH_DEFAULT_FORMAT,
+  X11_SLOW_APPS_DEFAULT,
   asLiteral,
   createDesktop,
   desktopMode,
@@ -41,15 +67,22 @@ export {
   guestInteractive,
   guestRole,
   isDialogWin,
+  macAxWindowRead,
   macBackend,
+  macHashFormats,
   macKeyScript,
   mergeLight,
   normRegion,
   normalizeArgs,
   parseCombo,
   readInstalledVersion,
+  regionId,
   registerDesktopTool,
+  stateDelta,
+  toDesktopState,
   x11Backend,
-  xdoKey
+  x11TypeDelay,
+  xdoKey,
+  xwdHash
 };
 //# sourceMappingURL=desktop.js.map

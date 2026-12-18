@@ -1,6 +1,6 @@
 import {
   registerDesktopTool
-} from "./chunk-BY52HTTU.js";
+} from "./chunk-2KJXHEWW.js";
 import {
   PERM_ALLOWS,
   SETTINGS_URL,
@@ -19,7 +19,7 @@ import {
   recordFile,
   triggerAutomationScript,
   writeRecord
-} from "./chunk-YBLGV5VT.js";
+} from "./chunk-7VHLKR6G.js";
 
 // src/mcp.ts
 import os from "node:os";
@@ -27,7 +27,7 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 async function createDesktopMCP(opts = {}) {
   const home = opts.home ?? process.env.NEXUS_BROWSER_HOME ?? path.join(os.homedir(), ".nexus-cortex", "browser");
-  const server = new McpServer({ name: "nexus-desktop", version: "0.13.0" });
+  const server = new McpServer({ name: "nexus-desktop", version: "0.14.0" });
   const desktop = registerDesktopTool(server, home);
   if (!desktop) throw new Error("nexus-desktop: NEXUS_DESKTOP is not set to virtual|real \u2014 run `cortex desktop enable`");
   return { server, desktop, async close() {
@@ -140,7 +140,10 @@ async function runDoctor(d, opts = {}) {
   if (opts.json) d.out(JSON.stringify(s, null, 1));
   else d.out(formatStatus(s));
   if (s.platform === "darwin") saveGranted(d, s, "doctor");
-  return s.platform !== "darwin" || s.rows.filter(isNeeded).every((r) => r.state === "granted") ? 0 : 1;
+  const rec = readRecord(d.home);
+  const sameHost = !rec.host || !d.host.bundle_id || rec.host === d.host.bundle_id;
+  const passes = (r) => r.state === "granted" || r.state === "unknown" && sameHost && !!rec.recorded[r.id];
+  return s.platform !== "darwin" || s.rows.filter(isNeeded).every(passes) ? 0 : 1;
 }
 var SETUP_CONFIRM_PHRASE = "set up desktop permissions";
 async function runSetupPermissions(d, opts = {}) {
@@ -250,6 +253,13 @@ async function waitForGrant(d, kind, recheck, set) {
 async function runPermissionsCli(argv, deps) {
   const cmd = argv[0];
   if (cmd !== "doctor" && cmd !== "status" && cmd !== "setup-permissions") return null;
+  if (!deps && process.platform === "win32") {
+    if (cmd === "setup-permissions") {
+      console.log('setup-permissions is a macOS step: Windows has no permission dialogs. Run "nexus-desktop doctor" to check the PowerShell helper.');
+      return 0;
+    }
+    return (await import("./windows.js")).runWindowsDoctor(argv.slice(1));
+  }
   const flags = new Set(argv.slice(1));
   if (flags.has("--help") || flags.has("-h")) {
     console.log([
@@ -276,4 +286,4 @@ export {
   runSetupPermissions,
   runPermissionsCli
 };
-//# sourceMappingURL=chunk-44PJ73GK.js.map
+//# sourceMappingURL=chunk-D3LOSLSY.js.map

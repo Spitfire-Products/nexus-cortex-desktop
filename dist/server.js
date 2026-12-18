@@ -1,13 +1,25 @@
 #!/usr/bin/env node
 import {
+  runGuardsCli
+} from "./chunk-2KPAD4TB.js";
+import {
   createDesktopMCP,
   runPermissionsCli
-} from "./chunk-44PJ73GK.js";
+} from "./chunk-D3LOSLSY.js";
 import {
   DESKTOP_VERSION
-} from "./chunk-BY52HTTU.js";
-import "./chunk-YBLGV5VT.js";
-import "./chunk-CLVSPNLT.js";
+} from "./chunk-2KJXHEWW.js";
+import "./chunk-45N44FP4.js";
+import "./chunk-CPRI7VOQ.js";
+import "./chunk-FLF4ONSE.js";
+import "./chunk-6E2EHLG5.js";
+import "./chunk-23Q37KDF.js";
+import "./chunk-QWO5KP3L.js";
+import "./chunk-7VHLKR6G.js";
+import "./chunk-P5DNUXZQ.js";
+import "./chunk-BQPZAF37.js";
+import "./chunk-Y6MQZVKC.js";
+import "./chunk-QX2ZTZWU.js";
 
 // src/stdio-guard.ts
 var toErr = (...a) => {
@@ -27,6 +39,8 @@ if (argv.includes("--version") || argv.includes("-v") || argv.includes("-V")) {
   await new Promise(() => {
   });
 }
+var guardCode = await runGuardsCli(argv);
+if (guardCode !== null) process.exit(guardCode);
 var permCode = await runPermissionsCli(argv);
 if (permCode !== null) process.exit(permCode);
 var made;

@@ -12,7 +12,7 @@ var reqLabel = (r) => r.kind === "automation" ? `Automation for ${r.target}` : P
 var PERM_ALLOWS = {
   accessibility: "move the mouse, click and press keys on your behalf, and read the windows and menus of other apps",
   screen_recording: "take screenshots that show the other apps' windows (without it a screenshot is only the wallpaper and menu bar)",
-  automation: "send AppleScript / System Events commands to ONE named app (typing text, listing windows, the accessibility tree)",
+  automation: "send AppleScript / System Events commands to ONE named app (typing text, the System Events accessibility tree and window snapshot)",
   input_monitoring: "listen to keystrokes in other apps (this tool does not use it)"
 };
 var BACKEND_CALL_REQS = {
@@ -20,6 +20,13 @@ var BACKEND_CALL_REQS = {
   // NSScreen via JXA, then system_profiler; Finder (Automation) only when already granted
   capture: () => [SR],
   // screencapture
+  hash: () => [SR],
+  // 0.14: screencapture of the region to a raw file (no sips, no PNG)
+  frontSig: () => [],
+  frontFrame: () => [],
+  closeWindow: () => [AX],
+  blocked: () => [],
+  close: () => [],
   move: () => [AX],
   click: () => [AX],
   drag: () => [AX],
@@ -33,8 +40,8 @@ var BACKEND_CALL_REQS = {
   // cliclick p / CGEventGetLocation
   launch: () => [],
   // `open -a`
-  windows: () => [AX, autoReq(SYSTEM_EVENTS)],
-  // System Events process / window list
+  windows: () => [AX],
+  // 0.14.0 rc4: the Accessibility API (AXWindows / AXTitle); System Events is only an interactive fallback
   focus: () => [AX],
   // AX first (AXFrontmost + AXRaise); the System Events form is only a fallback
   activateApp: () => [],
@@ -57,11 +64,11 @@ var BACKEND_CALL_REQS = {
   systemDialogs: () => []
 };
 var ACTION_NEEDS = [
-  { actions: ["screenshot", "zoom"], needs: [SR], why: "screencapture" },
+  { actions: ["screenshot", "zoom", "shot"], needs: [SR], why: "screencapture" },
   { actions: ["left_click", "right_click", "middle_click", "double_click", "triple_click", "mouse_move", "left_click_drag", "scroll"], needs: [AX, { ...SR, soft: true }], why: "cliclick / CGEventPost; the after-action screenshot needs Screen Recording (dropped, with a note, when it is missing in unattended mode)" },
   { actions: ["type", "key", "hotkey"], needs: [AX, autoReq(SYSTEM_EVENTS), { ...SR, soft: true }], why: "System Events keystroke / key code" },
   { actions: ["fill_field"], needs: [AX, autoReq(SYSTEM_EVENTS), SR], why: "click + System Events keys + the zoom that verifies the field" },
-  { actions: ["windows"], needs: [AX, autoReq(SYSTEM_EVENTS)], why: "System Events window list" },
+  { actions: ["windows"], needs: [AX], why: "Accessibility window list (AXWindows / AXTitle); no Automation. System Events is only an interactive fallback" },
   { actions: ["focus_window", "launch"], needs: [AX, { ...SR, soft: true }], why: "AX first; launch uses `open -a`" },
   { actions: ["menu"], needs: [AX], why: "AX press on the menu item (menu {list:true} also needs System Events)" },
   { actions: ["scan", "grab", "press", "set_value", "context", "watch"], needs: [AX, autoReq(SYSTEM_EVENTS)], why: "System Events accessibility tree / window snapshot" },
@@ -252,12 +259,19 @@ function refusalMessage(missing, host, op) {
   const lead = first.kind === "automation" ? `needs Automation permission for ${first.target}${missing.length > 1 ? ` (and ${missing.length - 1} more)` : ""}` : `needs ${reqLabel(first)} permission${missing.length > 1 ? ` (and ${missing.length - 1} more)` : ""}`;
   return `${lead}: run \`${SETUP_COMMAND}\` (or \`${SETUP_COMMAND_ALT}\`) once at the keyboard. Unattended mode never shows the macOS dialog, so ${op ? `\`${op}\`` : "this operation"} was not attempted. Missing for ${host.name}: ${what}.`;
 }
+var WINDOWS_NOT_PERMITTED = "windows: not permitted \u2014";
+function windowsRefusalText(missing = [], host) {
+  const what = missing.length ? ` Missing${host ? ` for ${host.name}` : ""}: ${missing.map((m) => `${reqLabel(m.req)} (${stateWord(m.state)})`).join(", ")}.` : "";
+  return `${WINDOWS_NOT_PERMITTED} listing the windows needs Accessibility (no Automation permission is needed), and that is not granted.${what} Run \`${SETUP_COMMAND}\` (or \`${SETUP_COMMAND_ALT}\`) once at the keyboard. Unattended mode never shows the macOS dialog, so the window list was not read; this is NOT an empty list.`;
+}
 var PermissionRefused = class extends Error {
   code = "PERMISSION_REFUSED";
   needs;
-  constructor(msg, needs) {
+  missing;
+  constructor(msg, needs, missing = []) {
     super(msg);
     this.needs = needs;
+    this.missing = missing;
   }
 };
 function createPermissionPolicy(o) {
@@ -302,7 +316,7 @@ function createPermissionPolicy(o) {
       if (!miss.length) return;
       const needs = miss.map((m) => permKey(m.req));
       o.onRefuse?.({ op, needs, states: Object.fromEntries(miss.map((m) => [permKey(m.req), m.state])) });
-      throw new PermissionRefused(refusalMessage(miss, host, op), needs);
+      throw new PermissionRefused(refusalMessage(miss, host, op), needs, miss);
     },
     wrap(b) {
       if (!o.active || !o.unattended) return b;
@@ -327,9 +341,9 @@ function createPermissionPolicy(o) {
   };
 }
 var NEEDED_FOR = {
-  accessibility: ["clicks, mouse moves, drags, scroll", "type / key / hotkey", "focus_window, menu by name", "scan / grab / press / set_value", "watch / context"],
+  accessibility: ["clicks, mouse moves, drags, scroll", "type / key / hotkey", "windows (the window list), focus_window, menu by name", "scan / grab / press / set_value", "watch / context"],
   screen_recording: ["screenshot, zoom, fill_field", "the screenshot returned after every action"],
-  [`automation:${SYSTEM_EVENTS}`]: ["type / key / hotkey", "windows, context, watch", "scan / grab / press / set_value", "menu {list:true}"]
+  [`automation:${SYSTEM_EVENTS}`]: ["type / key / hotkey", "context, watch", "scan / grab / press / set_value", "menu {list:true}"]
 };
 function automationTargets(extra = []) {
   return [.../* @__PURE__ */ new Set([SYSTEM_EVENTS, ...extra.map(canonicalAppName).filter(Boolean)])];
@@ -487,6 +501,8 @@ export {
   SETUP_COMMAND,
   SETUP_COMMAND_ALT,
   refusalMessage,
+  WINDOWS_NOT_PERMITTED,
+  windowsRefusalText,
   PermissionRefused,
   createPermissionPolicy,
   automationTargets,
@@ -502,4 +518,4 @@ export {
   saveDirs,
   resolveSavePath
 };
-//# sourceMappingURL=chunk-YBLGV5VT.js.map
+//# sourceMappingURL=chunk-7VHLKR6G.js.map

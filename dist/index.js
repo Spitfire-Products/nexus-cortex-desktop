@@ -8,25 +8,26 @@ import {
   runDoctor,
   runPermissionsCli,
   runSetupPermissions
-} from "./chunk-44PJ73GK.js";
+} from "./chunk-D3LOSLSY.js";
 import {
   AX_INTERACTIVE,
   DESKTOP_PARAMS,
   DESKTOP_VERSION,
   GUEST_INTERACTIVE_CLASS,
   GUEST_INTERACTIVE_ROLES,
+  MAC_HASH_DEFAULT_FORMAT,
+  X11_SLOW_APPS_DEFAULT,
   asLiteral,
   createDesktop,
   desktopMode,
-  diffState,
   fixMojibake,
   fmtEvent,
   guestInteractive,
   guestRole,
-  isDialogWin,
+  macAxWindowRead,
   macBackend,
+  macHashFormats,
   macKeyScript,
-  mergeLight,
   normRegion,
   normalizeArgs,
   osaHint,
@@ -38,8 +39,26 @@ import {
   runShortcuts,
   stripShortcutsNoise,
   x11Backend,
-  xdoKey
-} from "./chunk-BY52HTTU.js";
+  x11TypeDelay,
+  xdoKey,
+  xwdHash
+} from "./chunk-2KJXHEWW.js";
+import "./chunk-45N44FP4.js";
+import "./chunk-CPRI7VOQ.js";
+import {
+  diffState,
+  isDialogWin,
+  mergeLight,
+  regionId,
+  stateDelta,
+  toDesktopState
+} from "./chunk-FLF4ONSE.js";
+import {
+  CAPABILITIES,
+  CAPABILITY_TABLE
+} from "./chunk-6E2EHLG5.js";
+import "./chunk-23Q37KDF.js";
+import "./chunk-QWO5KP3L.js";
 import {
   ACTION_NEEDS,
   AX,
@@ -58,6 +77,7 @@ import {
   SYSTEM_EVENTS,
   TRIGGER_AX_JXA,
   TRIGGER_SR_JXA,
+  WINDOWS_NOT_PERMITTED,
   autoReq,
   automationTargets,
   automationTargetsFromSource,
@@ -86,20 +106,34 @@ import {
   simulatedDialogRows,
   stateWord,
   triggerAutomationScript,
+  windowsRefusalText,
   writeRecord
-} from "./chunk-YBLGV5VT.js";
-import "./chunk-CLVSPNLT.js";
+} from "./chunk-7VHLKR6G.js";
+import "./chunk-P5DNUXZQ.js";
+import "./chunk-BQPZAF37.js";
+import "./chunk-Y6MQZVKC.js";
+import {
+  AxWindowsError,
+  WINDOW_LIST_INCOMPLETE,
+  listWindowsAx,
+  readAxListing,
+  windowListProblems
+} from "./chunk-QX2ZTZWU.js";
 export {
   ACTION_NEEDS,
   AX,
   AX_INTERACTIVE,
+  AxWindowsError,
   BACKEND_CALL_REQS,
+  CAPABILITIES,
+  CAPABILITY_TABLE,
   DESKTOP_PARAMS,
   DESKTOP_VERSION,
   DIALOGS_JXA,
   GUEST_INTERACTIVE_CLASS,
   GUEST_INTERACTIVE_ROLES,
   KNOWN_BUNDLE_IDS,
+  MAC_HASH_DEFAULT_FORMAT,
   PERM_ALLOWS,
   PERM_LABEL,
   PROBE_JXA,
@@ -113,6 +147,9 @@ export {
   SYSTEM_EVENTS,
   TRIGGER_AX_JXA,
   TRIGGER_SR_JXA,
+  WINDOWS_NOT_PERMITTED,
+  WINDOW_LIST_INCOMPLETE,
+  X11_SLOW_APPS_DEFAULT,
   appsNamedInHome,
   asLiteral,
   autoReq,
@@ -135,8 +172,11 @@ export {
   guestRole,
   isDialogWin,
   isUnattended,
+  listWindowsAx,
+  macAxWindowRead,
   macBackend,
   macDialogCheck,
+  macHashFormats,
   macKeyScript,
   macProbe,
   mapAutomationStatus,
@@ -150,12 +190,14 @@ export {
   parseProbeOutput,
   permKey,
   permissionStatus,
+  readAxListing,
   readInstalledVersion,
   readRecord,
   readTargetList,
   realDeps,
   recordFile,
   refusalMessage,
+  regionId,
   registerDesktopTool,
   reqLabel,
   requirementsForAction,
@@ -168,11 +210,17 @@ export {
   runShortcuts,
   saveDirs,
   simulatedDialogRows,
+  stateDelta,
   stateWord,
   stripShortcutsNoise,
+  toDesktopState,
   triggerAutomationScript,
+  windowListProblems,
+  windowsRefusalText,
   writeRecord,
   x11Backend,
-  xdoKey
+  x11TypeDelay,
+  xdoKey,
+  xwdHash
 };
 //# sourceMappingURL=index.js.map

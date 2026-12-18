@@ -8,3 +8,4 @@ export { parseOsaError, osaHint, stripShortcutsNoise, runOsa, runShortcuts } fro
 export * from './permissions.js';
 export { runDoctor, runSetupPermissions, runPermissionsCli, permissionStatus, appsNamedInHome, readTargetList, realDeps, SETUP_CONFIRM_PHRASE } from './permissions-cli.js';
 export type { CliDeps } from './permissions-cli.js';
+export { AxWindowsError, WINDOW_LIST_INCOMPLETE, windowListProblems, readAxListing, listWindowsAx } from './axwindows.js';

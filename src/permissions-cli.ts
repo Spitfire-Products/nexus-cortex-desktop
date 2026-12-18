@@ -102,7 +102,12 @@ export async function runDoctor(d: CliDeps, opts: { json?: boolean; dialogs?: bo
   const s = await collectStatus({ probe: d.probe, host: d.host, unattended: isUnattended(d.env), platform: d.platform, targets: [...readTargetList(d.home), ...(opts.targets ?? [])], home: d.home });
   if (opts.json) d.out(JSON.stringify(s, null, 1)); else d.out(formatStatus(s));
   if (s.platform === 'darwin') saveGranted(d, s, 'doctor');
-  return s.platform !== 'darwin' || s.rows.filter(isNeeded).every((r) => r.state === 'granted') ? 0 : 1;
+  // rc2 (field 12-17: rc 1 for "Automation: System Events = cannot tell (target app not running)" although it had been recorded as granted): System Events is not a normal running app, so
+  // macOS answers "cannot tell" (-600) whenever it happens to be quit. A REQUIRED row passes when it is granted, or when the silent check cannot tell AND setup / an earlier doctor recorded it
+  // as granted for this host (a definite denied / not granted is never overridden). The recorded rows are marked in the table; rc 1 stays for anything else.
+  const rec = readRecord(d.home); const sameHost = !rec.host || !d.host.bundle_id || rec.host === d.host.bundle_id;
+  const passes = (r: StatusRow) => r.state === 'granted' || (r.state === 'unknown' && sameHost && !!rec.recorded[r.id]);
+  return s.platform !== 'darwin' || s.rows.filter(isNeeded).every(passes) ? 0 : 1;
 }
 
 /** the phrase the person types, like `enable --real` */
@@ -188,6 +193,11 @@ async function waitForGrant(d: CliDeps, kind: 'accessibility' | 'screen_recordin
 export async function runPermissionsCli(argv: string[], deps?: CliDeps): Promise<number | null> {
   const cmd = argv[0];
   if (cmd !== 'doctor' && cmd !== 'status' && cmd !== 'setup-permissions') return null;
+  // 0.14: on Windows `doctor` checks the PowerShell helper (shell, UI Automation, DPI, elevation, session); there are no macOS-style permissions to grant
+  if (!deps && process.platform === 'win32') {
+    if (cmd === 'setup-permissions') { console.log('setup-permissions is a macOS step: Windows has no permission dialogs. Run "nexus-desktop doctor" to check the PowerShell helper.'); return 0; }
+    return (await import('./backends/windows.js')).runWindowsDoctor(argv.slice(1));
+  }
   const flags = new Set(argv.slice(1));
   if (flags.has('--help') || flags.has('-h')) {
     console.log(['nexus-desktop doctor [--json] [--dialogs] [--targets App1,App2]   show which macOS permissions are granted (never raises a dialog)',

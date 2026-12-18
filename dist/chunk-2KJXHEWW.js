@@ -1,7 +1,33 @@
 import {
+  RunawayGuard,
+  appendLedger,
+  createsWindow,
+  defaultSharedStop,
+  newWindows,
+  openLedgerRows,
+  parseWindowRows,
+  readLedger,
+  registerServer,
+  stopFileActive,
+  writeLedger
+} from "./chunk-45N44FP4.js";
+import {
+  adaptiveSettle,
+  settleConfig
+} from "./chunk-CPRI7VOQ.js";
+import {
+  diffState,
+  isDialogWin,
+  mergeLight
+} from "./chunk-FLF4ONSE.js";
+import {
+  windowsBackend
+} from "./chunk-23Q37KDF.js";
+import {
   AX,
   SETUP_COMMAND,
   SYSTEM_EVENTS,
+  WINDOWS_NOT_PERMITTED,
   autoReq,
   canonicalAppName,
   createPermissionPolicy,
@@ -14,8 +40,17 @@ import {
   requirementsForScript,
   resolveSavePath,
   saveDirs,
-  simulatedDialogRows
-} from "./chunk-YBLGV5VT.js";
+  simulatedDialogRows,
+  windowsRefusalText
+} from "./chunk-7VHLKR6G.js";
+import {
+  compileProgram,
+  humanLabel,
+  runProgram
+} from "./chunk-P5DNUXZQ.js";
+import {
+  fromRequest
+} from "./chunk-BQPZAF37.js";
 import {
   MACRO_NAME,
   closest,
@@ -29,7 +64,16 @@ import {
   parseMenuList,
   substitute,
   validateScript
-} from "./chunk-CLVSPNLT.js";
+} from "./chunk-Y6MQZVKC.js";
+import {
+  AxWindowsError,
+  JXA_WINDOWS_SYSTEM_EVENTS,
+  describeWindowProblems,
+  listFromSystemEvents,
+  listWindowsAx,
+  readAxListing,
+  windowListProblems
+} from "./chunk-QX2ZTZWU.js";
 
 // src/desktop.ts
 import { execFile, spawn } from "node:child_process";
@@ -156,7 +200,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.13.0";
+var VERSION = "0.14.0";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -174,43 +218,6 @@ var semverGt = (a, b) => {
   }
   return false;
 };
-function mergeLight(prev, light) {
-  if (!light.partial || !prev) return light;
-  const others = prev.windows.filter((w) => w.app !== light.app);
-  return { ...light, partial: false, windows: [...light.windows, ...others], apps: prev.apps.includes(light.app) || !light.app ? prev.apps : [...prev.apps, light.app] };
-}
-var isDialogWin = (w) => /AXDialog|AXSystemDialog|AXSheet/.test(w.sr ?? "") || w.cls === "#32770";
-var winKey = (w) => w.id ?? `${w.app}\0${w.title}`;
-function diffState(prev, next, src) {
-  const ev = [];
-  if (!prev) return ev;
-  const pa = new Set(prev.apps), na = new Set(next.apps);
-  for (const a of next.apps) if (!pa.has(a)) ev.push({ type: "app_launched", src, app: a });
-  for (const a of prev.apps) if (!na.has(a)) ev.push({ type: "app_quit", src, app: a });
-  const pk = new Map(prev.windows.map((w) => [winKey(w), w])), nk = new Map(next.windows.map((w) => [winKey(w), w]));
-  for (const w of next.windows) {
-    const p = w.id ? pk.get(winKey(w)) : void 0;
-    if (p && p.title !== w.title) ev.push({ type: "window_retitled", src, app: w.app, from: p.title, to: w.title });
-  }
-  const closed = prev.windows.filter((w) => !nk.has(winKey(w))), opened = next.windows.filter((w) => !pk.has(winKey(w)));
-  for (const o of [...opened]) {
-    const i = closed.findIndex((c) => c.app === o.app && (c.w ?? 0) > 0 && c.x === o.x && c.y === o.y && c.w === o.w && c.h === o.h);
-    if (i >= 0) {
-      ev.push({ type: "window_retitled", src, app: o.app, from: closed[i].title, to: o.title });
-      closed.splice(i, 1);
-      opened.splice(opened.indexOf(o), 1);
-    }
-  }
-  for (const w of opened) ev.push({ type: "window_opened", src, app: w.app, title: w.title, ...isDialogWin(w) ? { dialog: true } : {} });
-  for (const w of closed) ev.push({ type: "window_closed", src, app: w.app, title: w.title });
-  if (prev.app !== next.app) ev.push({ type: "app_activated", src, app: next.app, from: prev.app, title: next.window });
-  else if (prev.window !== next.window && !ev.some((e) => e.type === "window_retitled" && e.from === prev.window && e.to === next.window))
-    ev.push({ type: "window_focused", src, app: next.app, title: next.window, from: prev.window });
-  const pf = prev.focus, nf = next.focus;
-  if (nf && (!pf || pf.r !== nf.r || pf.t !== nf.t || pf.cls !== nf.cls)) ev.push({ type: "focus_changed", src, app: next.app, role: nf.r, title: nf.t, chars: nf.n });
-  else if (nf && pf && nf.h !== pf.h) ev.push({ type: "value_changed", src, app: next.app, role: nf.r, title: nf.t, chars: nf.n });
-  return ev;
-}
 var q = (s) => JSON.stringify(String(s ?? "").slice(0, 70));
 function fmtEvent(e) {
   const t = e.ts ? new Date(e.ts).toTimeString().slice(0, 8) + " " : "";
@@ -433,10 +440,51 @@ function fixMojibake(t) {
   const out = Buffer.from(bytes).toString("utf8");
   return out.includes("\uFFFD") ? t : out;
 }
+function xwdHash(buf, region) {
+  if (buf.length < 100) throw new Error("xwd: dump too short");
+  const rd = (i) => buf.readUInt32BE(i * 4);
+  const headerSize = rd(0), version = rd(1), width = rd(4), height = rd(5), bpp = rd(11), bpl = rd(12), ncolors = rd(19);
+  if (version !== 7 || headerSize < 100 || !(bpp >= 8) || !(bpl > 0) || !(width > 0) || !(height > 0)) throw new Error(`xwd: unexpected header (version ${version}, bpp ${bpp})`);
+  const off = headerSize + ncolors * 12, bytes = bpp / 8, h = createHash("md5");
+  if (buf.length < off + bpl * height) throw new Error("xwd: truncated pixel data");
+  if (!region) {
+    h.update(buf.subarray(off, off + bpl * height));
+    return `${width}x${height}:${h.digest("hex")}`;
+  }
+  const x1 = Math.max(0, Math.min(width, Math.round(region[0]))), y1 = Math.max(0, Math.min(height, Math.round(region[1])));
+  const x2 = Math.max(x1, Math.min(width, Math.round(region[2]))), y2 = Math.max(y1, Math.min(height, Math.round(region[3])));
+  for (let y = y1; y < y2; y++) h.update(buf.subarray(off + y * bpl + x1 * bytes, off + y * bpl + x2 * bytes));
+  return `${x2 - x1}x${y2 - y1}:${h.digest("hex")}`;
+}
+var X11_SLOW_APPS_DEFAULT = "wine|vbox|virtualbox|vmware|qemu|parallels|xephyr|xnest|xvnc|vncviewer|rdesktop|freerdp|remmina|spice|virt-viewer";
+function x11TypeDelay(env, wmClass, explicit) {
+  const clamp = (n) => Math.max(1, Math.min(500, Math.round(n)));
+  if (explicit !== void 0 && Number.isFinite(explicit)) return clamp(explicit);
+  const base = Number(env.NEXUS_DESKTOP_X11_TYPE_DELAY_MS ?? 2), slow = Number(env.NEXUS_DESKTOP_X11_TYPE_DELAY_SLOW_MS ?? 12);
+  const b = Number.isFinite(base) ? base : 2;
+  if (wmClass) {
+    for (const part of String(env.NEXUS_DESKTOP_TYPE_DELAY_APPS ?? "").split(",")) {
+      const [k, v] = part.split("=").map((x) => x?.trim());
+      if (k && Number.isFinite(Number(v)) && wmClass.toLowerCase().includes(k.toLowerCase())) return clamp(Number(v));
+    }
+    try {
+      if (new RegExp(env.NEXUS_DESKTOP_X11_SLOW_APPS ?? X11_SLOW_APPS_DEFAULT, "i").test(wmClass)) return clamp(Number.isFinite(slow) ? Math.max(slow, b) : 12);
+    } catch {
+    }
+  }
+  return clamp(b);
+}
 function x11Backend(display, apps) {
   const env = { ...process.env, DISPLAY: display };
   const xdo = (...a) => run("xdotool", a, env);
   const btn = (b) => b === "right" ? "3" : b === "middle" ? "2" : "1";
+  const activeId = async (known) => {
+    const a = String(await xdo("getactivewindow").catch(() => xdo("getwindowfocus")).catch(() => Buffer.from(""))).trim();
+    if (/^\d+$/.test(a) && (!known || known.includes(a))) return a;
+    const m = /WINDOW=(\d+)/.exec(String(await xdo("getmouselocation", "--shell").catch(() => Buffer.from(""))));
+    if (m && (!known || known.includes(m[1]))) return m[1];
+    return !known && /^\d+$/.test(a) ? a : !known && m ? m[1] : "";
+  };
   return {
     name: `x11 ${display}`,
     async size() {
@@ -446,6 +494,17 @@ function x11Backend(display, apps) {
     async capture(w, h, region) {
       const crop = region ? ["-crop", `${region[2] - region[0]}x${region[3] - region[1]}+${region[0]}+${region[1]}`, "+repage"] : [];
       return run("import", ["-silent", "-window", "root", ...crop, "-resize", `${w}x${h}!`, "png:-"], env);
+    },
+    // 0.14: raw framebuffer hash (xwd), no PNG encode. NEXUS_DESKTOP_HASH=legacy (or no xwd on PATH) = the old capture(64,40)-based signature.
+    async hash(region) {
+      if (/^legacy$/i.test(process.env.NEXUS_DESKTOP_HASH ?? "") || !onPath("xwd")) {
+        const crop = region ? ["-crop", `${region[2] - region[0]}x${region[3] - region[1]}+${region[0]}+${region[1]}`, "+repage"] : [];
+        return createHash("md5").update(await run("import", ["-silent", "-window", "root", ...crop, "-resize", "480x300!", "-depth", "8", "rgb:-"], env)).digest("hex");
+      }
+      return xwdHash(await run("xwd", ["-root", "-silent"], env), region);
+    },
+    async frontSig() {
+      return String(await xdo("getactivewindow").catch(() => xdo("getwindowfocus")).catch(() => Buffer.from(""))).trim();
     },
     async move(p) {
       await xdo("mousemove", "--sync", String(p.x), String(p.y));
@@ -466,7 +525,10 @@ function x11Backend(display, apps) {
     },
     async type(text, opts) {
       if (opts?.via === "paste") throw new Error('type_via "paste" is not supported on X11 yet (needs xclip); use keys with char_delay_ms');
-      await xdo("type", "--delay", String(Math.max(12, Math.min(500, opts?.charDelayMs ?? 12))), "--", text);
+      let cls = null;
+      if (opts?.charDelayMs === void 0 && process.env.NEXUS_DESKTOP_X11_TYPE_PROBE !== "0")
+        cls = String(await xdo("getactivewindow", "getwindowclassname").catch(() => xdo("getwindowfocus", "getwindowclassname")).catch(() => Buffer.from(""))).trim() || null;
+      await xdo("type", "--delay", String(x11TypeDelay(process.env, cls, opts?.charDelayMs)), "--", text);
     },
     async key(combo) {
       await xdo("key", "--clearmodifiers", ...combo.trim().split(/\s+/).map(xdoKey));
@@ -491,6 +553,16 @@ function x11Backend(display, apps) {
       }
       return rows.join("\n") || "(no visible windows)";
     },
+    // rc2: the window input goes to. A window manager gives `getactivewindow`; on a display without one (the test fixtures, a bare Xvfb) the keyboard follows the pointer, so the window
+    // under the pointer is the front window. Only a window in `known` (the named, visible ones) is accepted when a list is given.
+    async frontFrame() {
+      const id = await activeId();
+      if (!id) return null;
+      const g = String(await xdo("getwindowgeometry", "--shell", id).catch(() => Buffer.from("")));
+      const v = (k) => Number(new RegExp(`${k}=(-?\\d+)`).exec(g)?.[1]);
+      const x = v("X"), y = v("Y"), w = v("WIDTH"), h = v("HEIGHT");
+      return [x, y, w, h].every(Number.isFinite) && w > 0 && h > 0 ? [x, y, x + w, y + h] : null;
+    },
     async state(_o) {
       const ids = String(await xdo("search", "--onlyvisible", "--name", ".").catch(() => Buffer.from(""))).trim().split("\n").filter(Boolean).slice(0, 40);
       const comm = (pid) => {
@@ -506,9 +578,20 @@ function x11Backend(display, apps) {
         const pid = String(await xdo("getwindowpid", id).catch(() => Buffer.from(""))).trim();
         windows.push({ id, app: /^\d+$/.test(pid) ? comm(pid) : "?", title });
       }
-      const act = String(await xdo("getactivewindow").catch(() => xdo("getwindowfocus")).catch(() => Buffer.from(""))).trim();
+      const act = await activeId(ids);
       const fw = windows.find((w) => w.id === act);
       return { app: fw?.app ?? "", window: fw?.title ?? "", windows, apps: [...new Set(windows.map((w) => w.app))], focus: null };
+    },
+    // rc2: close ONE window by id, asking it to quit first (WM_DELETE_WINDOW), destroying it only if it is still there. Never saves anything.
+    async closeWindow(w) {
+      if (!w.id || !/^\d+$/.test(w.id)) throw new Error("closeWindow needs a window id on X11");
+      const wid = w.id;
+      await xdo("windowquit", wid).catch(() => xdo("windowclose", wid));
+      for (let i = 0; i < 20; i++) {
+        await sleep(200);
+        if (!await xdo("getwindowname", wid).then(() => true, () => false)) return;
+      }
+      await xdo("windowclose", wid).catch(() => void 0);
     },
     async focus(target, opts) {
       const want = opts?.title || target;
@@ -625,13 +708,13 @@ function run(argv) { var se = Application('System Events'), path = JSON.parse(ar
   for (var i = 1; i < path.length; i++) { var it = pick(cur.menus[0].menuItems, path[i]); if (i === path.length - 1) { it.click(); return 'clicked ' + path.join(' > ') + ' in ' + p.name(); } cur = it; }
   cur.click(); return 'opened ' + path[0]; }`;
 var JXA_STATE = `function hash(s) { var h = 5381; for (var i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) | 0; return h; }
-function run(argv) { var t0 = Date.now(), full = argv[0] === 'full', se = Application('System Events'), out = { app: '', window: '', windows: [], apps: [], focus: null, partial: !full };
+function run(argv) { var t0 = Date.now(), full = argv[0] === 'full', se = Application('System Events'), out = { app: '', window: '', windows: [], apps: [], focus: null, partial: !full, werr: [] };
   try { out.app = se.processes.whose({ frontmost: true }).name()[0] || ''; } catch (e) {}
   var procs = null, names = [];
   if (full) { procs = se.processes.whose({ visible: true }); try { names = procs.name(); } catch (e) {} out.apps = names; }
   else if (out.app) { names = [out.app]; out.apps = [out.app]; }
   for (var i = 0; i < names.length; i++) { var p = full ? procs[i] : se.processes.byName(names[i]), t = [], sr = [], pos = [], sz = [];
-    try { t = p.windows.name(); } catch (e) { continue; }
+    try { t = p.windows.name(); } catch (e) { out.werr.push({ a: String(names[i]), m: String(e && e.message ? e.message : e).slice(0, 100) }); continue; }   // rc4: named, not swallowed (macOS 15.3.1: -1700)
     try { sr = p.windows.subrole(); } catch (e) {}
     try { pos = p.windows.position(); } catch (e) {}
     try { sz = p.windows.size(); } catch (e) {}
@@ -649,26 +732,43 @@ function run(argv) { var t0 = Date.now(), full = argv[0] === 'full', se = Applic
   out.ms = Date.now() - t0;
   return JSON.stringify(out); }`;
 var JXA_AX_COMMON = `ObjC.import('AppKit'); ObjC.import('ApplicationServices');
-function axv(el, a) { try { var r = Ref(); var e = $.AXUIElementCopyAttributeValue(el, a, r); return e === 0 ? r[0] : null; } catch (x) { return null; } }
+function axv(el, a) { try { var r = Ref(); var e = $.AXUIElementCopyAttributeValue(el, $(a), r); return e === 0 ? ObjC.castRefToObject(r[0]) : null; } catch (x) { return null; } }
 function sv(v) { try { return v === null || v === undefined ? '' : String(ObjC.unwrap(v)); } catch (x) { return ''; } }
+function san(s) { return String(s).replace(/[\\u0000-\\u001f\\u007f\\u2028\\u2029]/g, ' '); }
 function norm(s) { return String(s).toLowerCase().replace(/\\.app$/, '').trim(); }
 function findApp(want) { var apps = $.NSWorkspace.sharedWorkspace.runningApplications, n = apps.count, w = norm(want), best = null;
-  for (var i = 0; i < n; i++) { var a = apps.objectAtIndex(i); if (a.activationPolicy !== 0) continue; var nm = norm(sv(a.localizedName)), bid = norm(sv(a.bundleIdentifier));
+  for (var i = 0; i < n; i++) { var a = apps.objectAtIndex(i); if (Number(a.activationPolicy) !== 0) continue; var nm = norm(sv(a.localizedName)), bid = norm(sv(a.bundleIdentifier));
     if (nm === w || bid === w) return a; if (!best && nm && (nm.indexOf(w) >= 0 || w.indexOf(nm) >= 0)) best = a; }
   return best; }`;
 var JXA_FRONT = `ObjC.import('AppKit');
 function run() { var a = $.NSWorkspace.sharedWorkspace.frontmostApplication; return a ? String(ObjC.unwrap(a.localizedName)) : ''; }`;
+var JXA_FRONT_FRAME = `ObjC.import('AppKit'); ObjC.import('CoreGraphics');
+function run() { var a = $.NSWorkspace.sharedWorkspace.frontmostApplication; if (!a) return ''; var pid = Number(a.processIdentifier);
+  var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
+  for (var i = 0; i < list.length; i++) { var w = list[i]; if (Number(w.kCGWindowOwnerPID) === pid && Number(w.kCGWindowLayer) === 0 && w.kCGWindowBounds) { var b = w.kCGWindowBounds; if (b.Width > 40 && b.Height > 40) return b.X + ' ' + b.Y + ' ' + b.Width + ' ' + b.Height; } }
+  return ''; }`;
+var JXA_CLOSE = `${JXA_AX_COMMON}
+function run(argv) { var o = JSON.parse(argv[0]), a = findApp(o.app); if (!a) throw new Error('no running app named "' + o.app + '"');
+  var ax = $.AXUIElementCreateApplication(a.processIdentifier), wins = axv(ax, 'AXWindows'), hit = null;
+  if (wins) for (var i = 0; i < wins.count; i++) { var w = wins.objectAtIndex(i); if (san(sv(axv(w, 'AXTitle'))) === san(o.title)) { hit = w; break; } }   // the listing shows san(title): compare like with like
+  if (!hit) throw new Error('no window titled "' + o.title + '" in ' + o.app);
+  var btn = axv(hit, 'AXCloseButton'); if (!btn) throw new Error('that window has no close button');
+  $.AXUIElementPerformAction(btn, $('AXPress')); delay(0.6);
+  var kids = axv(hit, 'AXChildren'), pressed = '';
+  if (kids) for (var j = 0; j < kids.count; j++) { var k = kids.objectAtIndex(j); if (sv(axv(k, 'AXRole')) !== 'AXSheet') continue; var bs = axv(k, 'AXChildren');
+    if (bs) for (var m = 0; m < bs.count; m++) { var b = bs.objectAtIndex(m); if (sv(axv(b, 'AXRole')) === 'AXButton' && /^(delete|don.t save|discard|don\u2019t save)$/i.test(sv(axv(b, 'AXTitle')))) { $.AXUIElementPerformAction(b, $('AXPress')); pressed = sv(axv(b, 'AXTitle')); } } }
+  return 'closed' + (pressed ? ' (' + pressed + ')' : ''); }`;
 var JXA_FOCUS = `${JXA_AX_COMMON}
 function run(argv) { var o = JSON.parse(argv[0]), a = findApp(o.app);
   if (!a) throw new Error('no running app named "' + o.app + '"');
   var ax = $.AXUIElementCreateApplication(a.processIdentifier), titles = [], hit = null, wins = axv(ax, 'AXWindows');
-  if (wins) { for (var i = 0; i < wins.count; i++) { var w = wins.objectAtIndex(i), t = sv(axv(w, 'AXTitle')); titles.push(t);
-      if (!hit && o.title && t.toLowerCase().indexOf(String(o.title).toLowerCase()) >= 0) hit = w; } }
+  if (wins) { for (var i = 0; i < wins.count; i++) { var w = wins.objectAtIndex(i), t = san(sv(axv(w, 'AXTitle'))); titles.push(t);
+      if (!hit && o.title && t.toLowerCase().indexOf(san(o.title).toLowerCase()) >= 0) hit = w; } }
   if (o.title && !wins) throw new Error('cannot read the windows of ' + sv(a.localizedName) + ' (Accessibility is not granted to the app running this agent)');
   if (o.title && !hit) throw new Error('no window of ' + sv(a.localizedName) + ' has a title containing "' + o.title + '" (its windows: ' + JSON.stringify(titles) + ')');
-  $.AXUIElementSetAttributeValue(ax, 'AXFrontmost', $.NSNumber.numberWithBool(true));
+  $.AXUIElementSetAttributeValue(ax, $('AXFrontmost'), $.NSNumber.numberWithBool(true));
   a.activateWithOptions(3);
-  if (hit) { $.AXUIElementPerformAction(hit, 'AXRaise'); $.AXUIElementSetAttributeValue(hit, 'AXMain', $.NSNumber.numberWithBool(true)); }
+  if (hit) { $.AXUIElementPerformAction(hit, $('AXRaise')); $.AXUIElementSetAttributeValue(hit, $('AXMain'), $.NSNumber.numberWithBool(true)); }
   return JSON.stringify({ app: sv(a.localizedName), window: hit ? sv(axv(hit, 'AXTitle')) : '', windows: titles }); }`;
 var JXA_ACTIVATE = `${JXA_AX_COMMON}
 function run(argv) { var a = findApp(argv[0]); if (!a) throw new Error('no running app named "' + argv[0] + '"'); a.activateWithOptions(3); return 'ok'; }`;
@@ -680,13 +780,22 @@ function pick(items, want) { var names = []; for (var i = 0; i < items.length; i
 function menuOf(item) { var k = kids(item); for (var i = 0; i < k.length; i++) if (sv(axv(k[i], 'AXRole')) === 'AXMenu') return k[i]; throw new Error('"' + sv(axv(item, 'AXTitle')) + '" has no submenu'); }
 function run(argv) { var path = JSON.parse(argv[0]), want = argv[1], a = want ? findApp(want) : $.NSWorkspace.sharedWorkspace.frontmostApplication;
   if (!a) throw new Error('no running app named "' + want + '"'); var name = sv(a.localizedName), ax = $.AXUIElementCreateApplication(a.processIdentifier);
-  if (want) { $.AXUIElementSetAttributeValue(ax, 'AXFrontmost', $.NSNumber.numberWithBool(true)); a.activateWithOptions(3); delay(0.25); }
+  if (want) { $.AXUIElementSetAttributeValue(ax, $('AXFrontmost'), $.NSNumber.numberWithBool(true)); a.activateWithOptions(3); delay(0.25); }
   var bar = axv(ax, 'AXMenuBar'); if (!bar) throw new Error('cannot read the menu bar of ' + name + ' (Accessibility is not granted to the app running this agent)');
   var cur = pick(kids(bar), path[0]);
   for (var i = 1; i < path.length; i++) { var it = pick(kids(menuOf(cur)), path[i]);
-    if (i === path.length - 1) { var e = $.AXUIElementPerformAction(it, 'AXPress'); if (e !== 0) throw new Error('AXPress failed (' + e + ')'); return 'clicked ' + path.join(' > ') + ' in ' + name; } cur = it; }
-  var e0 = $.AXUIElementPerformAction(cur, 'AXPress'); if (e0 !== 0) throw new Error('AXPress failed (' + e0 + ')'); return 'opened ' + path[0]; }`;
-function macBackend(apps, useCliclick = onPath("cliclick"), hooks) {
+    if (i === path.length - 1) { var e = $.AXUIElementPerformAction(it, $('AXPress')); if (e !== 0) throw new Error('AXPress failed (' + e + ')'); return 'clicked ' + path.join(' > ') + ' in ' + name; } cur = it; }
+  var e0 = $.AXUIElementPerformAction(cur, $('AXPress')); if (e0 !== 0) throw new Error('AXPress failed (' + e0 + ')'); return 'opened ' + path[0]; }`;
+var defaultJxaRunner = async (script, args = [], timeoutMs = 2e4) => String(await run("osascript", ["-l", "JavaScript", "-e", script, ...args], void 0, void 0, timeoutMs));
+function macAxWindowRead(runner = defaultJxaRunner) {
+  return readAxListing((script) => runner(script, [], 2e4));
+}
+var MAC_HASH_DEFAULT_FORMAT = "tiff";
+function macHashFormats(want = process.env.NEXUS_DESKTOP_MAC_HASH_FORMAT) {
+  const first = String(want ?? "").trim().toLowerCase() || MAC_HASH_DEFAULT_FORMAT;
+  return [first, MAC_HASH_DEFAULT_FORMAT, "bmp", "png", "jpg"].filter((f, i, all) => all.indexOf(f) === i);
+}
+function macBackend(apps, useCliclick = onPath("cliclick"), hooks, jxaRunner = defaultJxaRunner) {
   const jxa = async (...a) => {
     try {
       return String(await run("osascript", ["-l", "JavaScript", "-e", JXA, ...a.map(String)])).trim();
@@ -748,7 +857,13 @@ function macBackend(apps, useCliclick = onPath("cliclick"), hooks) {
       return String(await osa('tell application "System Events" to name of first process whose frontmost is true')).trim();
     },
     async state(o) {
-      return JSON.parse(String(await run("osascript", ["-l", "JavaScript", "-e", JXA_STATE, o?.full === false ? "light" : "full"], void 0, void 0, o?.timeoutMs ?? 1e4)).trim());
+      const s = JSON.parse(String(await run("osascript", ["-l", "JavaScript", "-e", JXA_STATE, o?.full === false ? "light" : "full"], void 0, void 0, o?.timeoutMs ?? 1e4)).trim());
+      if (Array.isArray(s.werr) && s.werr.length) {
+        const w = s.werr;
+        s.windows_error = `System Events could not list the windows of ${w.length} app(s) (${w.slice(0, 2).map((x) => `${JSON.stringify(x.a)}: ${x.m}`).join("; ")}${w.length > 2 ? "; \u2026" : ""})`;
+      }
+      delete s.werr;
+      return s;
     },
     async permissions() {
       try {
@@ -781,6 +896,46 @@ function macBackend(apps, useCliclick = onPath("cliclick"), hooks) {
           }
         }
       }
+    },
+    // rc2: a FULL-SCREEN bmp is 21.5 MB and cost 148-189 ms on a Retina Mac, no better than the old 64x40 signature. Now only the REGION is captured (`screencapture -R x,y,w,h`), at most
+    // NEXUS_DESKTOP_MAC_HASH_MAX_PT (default 640x400 points, around opts.center / the region centre) when the caller is the settle, and the FILE is hashed (identical pixels should give identical bytes).
+    // rc5: the default format is TIFF. The rc4 field run (macOS 15.3.1, 5 captures of an unchanged region per format) measured jpg 123 ms / 4 different hashes, bmp 120 ms / 3, png 100 ms / 3, tiff 98 ms / 1:
+    // tiff was the cheapest and the only one that was stable, and an unstable hash keeps the adaptive settle from ever seeing "stable" (it ended on the cap). NEXUS_DESKTOP_MAC_HASH_FORMAT = tiff | bmp | png | jpg
+    // picks the format tried first; a refused format falls back to the next in macHashFormats() (tiff, bmp, png, jpg). NEXUS_DESKTOP_HASH=legacy uses the old capture(64,40) signature instead.
+    async hash(region, opts) {
+      let r = region ? [...region] : null;
+      if (r && opts?.maxPts) {
+        const mw = Number(process.env.NEXUS_DESKTOP_MAC_HASH_MAX_PT_W ?? opts.maxPts[0]), mh = Number(process.env.NEXUS_DESKTOP_MAC_HASH_MAX_PT_H ?? opts.maxPts[1]);
+        const w = r[2] - r[0], h = r[3] - r[1];
+        if (w > mw || h > mh) {
+          const cx = Math.min(Math.max(opts.center?.x ?? (r[0] + r[2]) / 2, r[0] + mw / 2), r[2] - mw / 2), cy = Math.min(Math.max(opts.center?.y ?? (r[1] + r[3]) / 2, r[1] + mh / 2), r[3] - mh / 2);
+          r = [Math.round(cx - Math.min(w, mw) / 2), Math.round(cy - Math.min(h, mh) / 2), Math.round(cx + Math.min(w, mw) / 2), Math.round(cy + Math.min(h, mh) / 2)];
+        }
+      }
+      const formats = macHashFormats();
+      const args = r ? ["-R", `${r[0]},${r[1]},${r[2] - r[0]},${r[3] - r[1]}`] : ["-m"];
+      let last = null;
+      for (const fmt of formats) {
+        const out = path2.join(os2.tmpdir(), `nexus-desktop-${process.pid}-${Date.now()}.${fmt}`);
+        try {
+          await run("screencapture", ["-x", "-t", fmt, ...args, out]);
+          return createHash("md5").update(fs2.readFileSync(out)).digest("hex");
+        } catch (e) {
+          last = e;
+        } finally {
+          try {
+            fs2.unlinkSync(out);
+          } catch {
+          }
+        }
+      }
+      throw last ?? new Error("screencapture produced no file");
+    },
+    // rc2: the front app's frontmost normal window, from the window server (CGWindowListCopyWindowInfo: bounds need no Screen Recording grant). One osascript, written without a Mac.
+    async frontFrame() {
+      const out = String(await run("osascript", ["-l", "JavaScript", "-e", JXA_FRONT_FRAME], void 0, void 0, 8e3).catch(() => Buffer.from(""))).trim();
+      const n = out.split(/\s+/).map(Number);
+      return n.length === 4 && n.every(Number.isFinite) && n[2] > 0 && n[3] > 0 ? [n[0], n[1], n[0] + n[2], n[1] + n[3]] : null;
     },
     async move(p) {
       useCliclick ? await cc(`m:${p.x},${p.y}`) : await jxa("move", p.x, p.y);
@@ -854,12 +1009,24 @@ end tell`], void 0, void 0, 12e3 + text.length * (Math.min(500, d) + 60));
       if (!apps.includes(app)) throw new Error(`"${app}" is not in the launch allow-list (${apps.join(", ")}); set NEXUS_BROWSER_DESKTOP_APPS to change it`);
       await run("open", ["-a", app]);
     },
+    // rc4 (macOS 15.3.1, unattended, all permissions granted): the System Events listing returned an EMPTY list while windows were open (every per-process p.windows() threw, the empty catch hid it),
+    // so a clean-up believed nothing was left. The list is now read through the Accessibility API (AXWindows + AXTitle of every regular app; Accessibility only, no Automation, no dialog).
+    // It is never quiet: a refusal or a failure is an error that names the AX error code and the app; an app that did not answer is listed as a WINDOW LIST INCOMPLETE line; "(no windows ...)"
+    // is printed only when Accessibility answered for every app. System Events is kept ONLY as the interactive fallback (a person can answer its dialog); never unattended.
     async windows() {
-      const s = `var se = Application('System Events'), out = [];
-se.processes.whose({ visible: true })().forEach(function (p) { try { p.windows().forEach(function (w) {
-  var pos = w.position(), sz = w.size(); out.push(p.name() + '\\t' + w.name() + '\\t' + pos[0] + ',' + pos[1] + ' ' + sz[0] + 'x' + sz[1]); }); } catch (e) {} });
-out.join('\\n');`;
-      return String(await run("osascript", ["-l", "JavaScript", "-e", s])).trim() || "(no windows \u2014 is Accessibility granted to the host app?)";
+      if (!await fallbackOk([AX])) throw new Error(windowsRefusalText());
+      let axErr;
+      try {
+        return (await listWindowsAx((script) => jxaRunner(script, [], 2e4))).text;
+      } catch (e) {
+        axErr = e instanceof Error ? e : new Error(String(e));
+      }
+      if (hooks && !hooks.mayPrompt()) throw axErr;
+      try {
+        return listFromSystemEvents(await jxaRunner(JXA_WINDOWS_SYSTEM_EVENTS, [], 3e4)).text;
+      } catch (e) {
+        throw new AxWindowsError(`${axErr.message} The System Events fallback (interactive mode only) failed too: ${String(e?.message ?? e).slice(0, 240)}`);
+      }
     },
     // 0.13: AX first (AXFrontmost + AXRaise of the window whose title matches; Accessibility only). 0.12.2: focus_window then re-reads the front app and, if
     // unchanged, calls activateApp (by application name). The System Events `frontmost` form is the FALLBACK (no title; interactive or already granted).
@@ -874,6 +1041,10 @@ out.join('\\n');`;
       if (opts?.title) throw new Error(axErr);
       if (!await fallbackOk([autoReq(SYSTEM_EVENTS)])) throw new Error(`${axErr} (the AppleScript fallback was not used: unattended and Automation for System Events is not granted)`);
       await osa(`tell application "System Events" to set frontmost of process ${asLiteral(target)} to true`);
+    },
+    async closeWindow(w) {
+      if (!w.app || !w.title) throw new Error("closeWindow needs app and title on macOS");
+      await run("osascript", ["-l", "JavaScript", "-e", JXA_CLOSE, JSON.stringify({ app: w.app, title: w.title })], void 0, void 0, 15e3);
     },
     async activateApp(name) {
       let axErr = "";
@@ -933,8 +1104,8 @@ out.join('\\n');`;
     }
   };
 }
-var READ_ONLY_ACTIONS = /^(screenshot|info|windows|stats|scan|grab|context|watch|cursor_position|zoom|wait|guest_ping|guest_windows|guest_scan|guest_grab)$/;
-var DEFAULT_APPS = process.platform === "darwin" ? ["Disk Utility", "Terminal", "Finder", "System Settings", "System Information", "Activity Monitor", "Console", "TextEdit", "Safari"] : ["xterm", "gnome-terminal", "gedit", "nautilus", "gnome-disks", "xclock"];
+var READ_ONLY_ACTIONS = /^(screenshot|shot|info|windows|stats|scan|grab|context|watch|cursor_position|zoom|wait|guest_ping|guest_windows|guest_scan|guest_grab)$/;
+var DEFAULT_APPS = process.platform === "darwin" ? ["Disk Utility", "Terminal", "Finder", "System Settings", "System Information", "Activity Monitor", "Console", "TextEdit", "Safari"] : process.platform === "win32" ? ["notepad.exe", "calc.exe", "mspaint.exe", "explorer.exe", "snippingtool.exe"] : ["xterm", "gnome-terminal", "gedit", "nautilus", "gnome-disks", "xclock"];
 function desktopMode() {
   const m = (process.env.NEXUS_DESKTOP || process.env.NEXUS_BROWSER_DESKTOP || "").toLowerCase();
   return m === "virtual" || m === "real" ? m : null;
@@ -945,11 +1116,26 @@ function createDesktop(o) {
   const macReal = !o.backend && process.platform === "darwin" && o.mode === "real";
   let policy;
   const hooks = { mayPrompt: () => !unattended, known: (r) => policy.known(r) };
-  const rawBackend = o.backend ?? (macReal ? macBackend(apps, void 0, hooks) : x11Backend(o.display ?? process.env.NEXUS_BROWSER_DESKTOP_DISPLAY ?? (o.mode === "virtual" ? ":99" : process.env.DISPLAY ?? ":0"), apps));
+  const winReal = !o.backend && process.platform === "win32";
+  if (winReal && o.mode !== "real") throw new Error("NEXUS_DESKTOP=virtual is a separate Linux X display; on Windows the desktop tool drives the real desktop: set NEXUS_DESKTOP=real");
+  const rawBackend = o.backend ?? (macReal ? macBackend(apps, void 0, hooks) : winReal ? windowsBackend(apps) : x11Backend(o.display ?? process.env.NEXUS_BROWSER_DESKTOP_DISPLAY ?? (o.mode === "virtual" ? ":99" : process.env.DISPLAY ?? ":0"), apps));
   policy = createPermissionPolicy({ active: macReal || !!o.permissionProbe, unattended, home: o.home, probe: o.permissionProbe ?? (macReal ? macProbe() : void 0), host: o.hostApp ?? detectHostApp() });
   const backend = policy.wrap(rawBackend);
   const maxW = o.maxWidth ?? Number(process.env.NEXUS_BROWSER_DESKTOP_MAX_WIDTH ?? 1280);
   const stopFile = path2.join(o.home, "DESKTOP_STOP");
+  const envStop = process.env.NEXUS_DESKTOP_STOP_FILE;
+  const sharedStop = o.sharedStopFile ?? (envStop === "home" ? stopFile : envStop || defaultSharedStop());
+  const stopFiles = [.../* @__PURE__ */ new Set([stopFile, sharedStop])];
+  const stopActive = () => stopFiles.some((f) => stopFileActive(f));
+  const writeStop = (txt) => {
+    for (const f of stopFiles) {
+      try {
+        fs2.mkdirSync(path2.dirname(f), { recursive: true });
+        fs2.writeFileSync(f, txt);
+      } catch {
+      }
+    }
+  };
   const logFile = path2.join(o.home, "desktop-actions.log");
   let geo = null;
   let spot;
@@ -1005,12 +1191,176 @@ function createDesktop(o) {
     const g = geo ?? await geometry();
     return { png: await backend.capture(g.sw, g.sh), width: g.sw, height: g.sh };
   }
+  const settleCfg = settleConfig(process.env);
+  const legacyHash = /^legacy$/i.test(process.env.NEXUS_DESKTOP_HASH ?? "");
+  const hashSkipTop = Number(process.env.NEXUS_DESKTOP_HASH_SKIP_TOP ?? (backend.name.startsWith("macos") ? 40 : 0)) || 0;
+  const hashPts = (g, r) => {
+    if (r) {
+      const c = (v, hi) => Math.max(0, Math.min(hi, Math.round(v * g.f)));
+      return [c(r[0], g.w), c(r[1], g.h), c(r[2], g.w), c(r[3], g.h)];
+    }
+    return hashSkipTop > 0 ? [0, hashSkipTop, g.w, g.h] : void 0;
+  };
+  async function screenHash(r, forSettle = false) {
+    const g = geo ?? await geometry();
+    const pts = hashPts(g, r);
+    if (backend.hash && !legacyHash) return backend.hash(pts, forSettle ? { maxPts: [640, 400] } : void 0);
+    return createHash("md5").update(await backend.capture(64, 40, pts)).digest("hex");
+  }
+  const settleIO = { hash: () => screenHash(), sleep, now: () => Date.now() };
+  const roiOn = process.env.NEXUS_DESKTOP_SETTLE_ROI !== "0";
+  const clipBox = (b, g) => {
+    const x1 = Math.max(0, b[0]), y1 = Math.max(0, b[1]), x2 = Math.min(g.w, b[2]), y2 = Math.min(g.h, b[3]);
+    return x2 - x1 >= 8 && y2 - y1 >= 8 ? [x1, y1, x2, y2] : null;
+  };
+  const unionBox = (a, b) => !a ? b : !b ? a : [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+  const sameBox = (a, b) => a === b || !!a && !!b && a.every((v, i) => Math.abs(v - b[i]) <= 2);
+  let frameCache = null;
+  async function roiNow(g, point, cached = false) {
+    if (!roiOn) return null;
+    let frame = null;
+    if (cached && frameCache && Date.now() - frameCache.at < 3e3) frame = frameCache.frame;
+    else {
+      try {
+        frame = backend.frontFrame ? await backend.frontFrame() : null;
+      } catch {
+      }
+      frameCache = { frame, at: Date.now() };
+    }
+    const near = point ? [point.x - 200 * g.f, point.y - 200 * g.f, point.x + 200 * g.f, point.y + 200 * g.f] : null;
+    const u = clipBox(unionBox(frame ? clipBox(frame, g) : null, near ? clipBox(near, g) : null) ?? [0, 0, 0, 0], g);
+    return u && (u[2] - u[0]) * (u[3] - u[1]) < 0.9 * g.w * g.h ? u : null;
+  }
+  const boxPx = (b, g) => b ? [b[0] / g.f, b[1] / g.f, b[2] / g.f, b[3] / g.f] : void 0;
+  async function changeSig() {
+    if (legacyHash || !backend.hash) {
+      const [front2, png] = await Promise.all([
+        (backend.state ? backend.state({ full: false, timeoutMs: 2e3 }).then((st) => `${st.app}|${st.window}`) : backend.frontApp ? backend.frontApp() : Promise.resolve("")).catch(() => ""),
+        screenHash().catch(() => "")
+      ]);
+      return `${front2}#${png}`;
+    }
+    const [front, h] = await Promise.all([backend.frontSig ? backend.frontSig().catch(() => "") : Promise.resolve(""), screenHash().catch(() => "")]);
+    return `${front}#${h}`;
+  }
   function audit(entry) {
     try {
       fs2.mkdirSync(o.home, { recursive: true });
       fs2.appendFileSync(logFile, JSON.stringify({ ts: (/* @__PURE__ */ new Date()).toISOString(), mode: o.mode, ...entry }) + "\n");
     } catch {
     }
+  }
+  const runaway = new RunawayGuard({ file: path2.join(path2.dirname(sharedStop), "DESKTOP_RUNAWAY"), now: o.now, log: (row) => audit(row) });
+  const maxScriptWindows = Math.max(1, Number(process.env.NEXUS_DESKTOP_MAX_SCRIPT_WINDOWS) || 3);
+  let winSnap = null, mutCount = 0, lastRunCreators = 0, lastCreatorAt = 0, lastObsAt = 0;
+  let obsError = "";
+  let winBad = /* @__PURE__ */ new Set();
+  async function readWindows() {
+    try {
+      const text = String(await backend.windows());
+      const probs = windowListProblems(text);
+      obsError = "";
+      return { rows: parseWindowRows(text), bad: new Map(probs.map((p) => [p.app, p.message])), text };
+    } catch (e) {
+      obsError = String(e?.message ?? e).slice(0, 300);
+      return null;
+    }
+  }
+  const withoutApps = (rows, skip) => skip.size ? rows.filter((r) => !skip.has(r.app)) : rows;
+  async function runawayAfter(a) {
+    if (READ_ONLY_ACTIONS.test(a.action) || /^(ack_runaway|cleanup|lease|stats|info|macro|app|bus|osa|macshortcut)$/.test(a.action)) return null;
+    mutCount++;
+    const creators = a.action === "run" ? lastRunCreators : createsWindow(a).length;
+    if (!(creators > 0 || a.action === "launch" || mutCount % 8 === 0 && Date.now() - lastObsAt > 2e3 || Date.now() - lastCreatorAt < 4e3)) return null;
+    lastObsAt = Date.now();
+    if (!winSnap) return null;
+    const caused = creators > 0 || a.action === "launch";
+    let now = null, fresh = [], nowBad = /* @__PURE__ */ new Set();
+    const cmp = (r) => {
+      nowBad = new Set(r.bad.keys());
+      const skip = /* @__PURE__ */ new Set([...winBad, ...nowBad]);
+      return newWindows(withoutApps(winSnap, skip), withoutApps(r.rows, skip));
+    };
+    for (let i = 0; i < (caused ? 6 : 1); i++) {
+      if (caused) await sleep(i === 0 ? 150 : 200);
+      const r = await readWindows();
+      if (!r) return null;
+      now = r.rows;
+      fresh = cmp(r);
+      if (fresh.length) {
+        if (caused) {
+          await sleep(200);
+          const r2 = await readWindows();
+          if (r2) {
+            now = r2.rows;
+            fresh = cmp(r2);
+          }
+        }
+        break;
+      }
+    }
+    if (!now) return null;
+    winSnap = now;
+    winBad = nowBad;
+    if (caused) lastCreatorAt = Date.now();
+    if (!fresh.length) return null;
+    for (const w of fresh) {
+      audit({ action: caused ? "window_created" : "window_appeared", ok: true, app: w.app, title: w.title, id: w.id, by: a.action });
+      if (caused) appendLedger(o.home, { ts: (/* @__PURE__ */ new Date()).toISOString(), app: w.app, title: w.title, ...w.id ? { id: w.id } : {}, action: String(a.action) });
+    }
+    return runaway.noteNewWindows(fresh.length, `${fresh[fresh.length - 1].app || "?"} ${JSON.stringify(fresh[fresh.length - 1].title)}`);
+  }
+  async function cleanupOp(a) {
+    const op = a.op ?? "list";
+    const text = (t) => ({ type: "text", text: t });
+    if (op === "register") {
+      if (!a.app || !a.title) throw new Error("cleanup register needs app and title (a window this caller opened itself and wants closed by cleanup)");
+      appendLedger(o.home, { ts: (/* @__PURE__ */ new Date()).toISOString(), app: String(a.app), title: String(a.title), action: "register" });
+      audit({ action: "window_created", ok: true, app: a.app, title: a.title, by: "register" });
+      return { content: [text(`registered ${a.app} ${JSON.stringify(a.title)} in the cleanup ledger`)] };
+    }
+    const ledger = readLedger(o.home);
+    const wanted = new Set(ledger.filter((r) => !r.closed && r.app).map((r) => r.app));
+    const unverifiable = (r) => {
+      if (!r) return `the window list is not available (${obsError || "this backend cannot list windows"})`;
+      const blind = [...wanted].filter((a2) => r.bad.has(a2));
+      return blind.length ? `the windows of ${blind.map((a2) => JSON.stringify(a2)).join(", ")} could not be read (${describeWindowProblems(blind.map((a2) => ({ app: a2, message: r.bad.get(a2) ?? "" })))})` : null;
+    };
+    const first = await readWindows();
+    const why1 = unverifiable(first);
+    if (why1 || !first) throw new Error(`cleanup: cannot verify which windows are open \u2014 ${why1}. NOTHING was closed and nothing was marked closed; this is NOT "nothing is open". Run nexus-desktop windows to see the answer.`);
+    const now = first.rows;
+    const open = openLedgerRows(ledger, now);
+    if (op === "list") return { content: [text(open.length ? `${open.length} window(s) this server opened are still open (ledger ${path2.join(o.home, "created-windows.jsonl")}):
+${open.map((x) => `${x.win.id ?? "-"}	${x.win.app || "?"}	${JSON.stringify(x.win.title)}	${x.row.ts} (${x.row.action})`).join("\n")}
+close exactly these with {action:"cleanup", op:"close"} or nexus-desktop cleanup --close` : "no window this server opened is still open (the window list was read for every app in the ledger)")] };
+    if (op !== "close") throw new Error("cleanup op: list | close | register");
+    if (!backend.closeWindow) throw new Error("cleanup close: this backend cannot close windows by itself");
+    await guard();
+    const done = [], failed = [];
+    for (const x of open) {
+      try {
+        await backend.closeWindow({ id: x.win.id, app: x.win.app, title: x.win.title });
+        done.push(`${x.win.app || "?"} ${JSON.stringify(x.win.title)}`);
+      } catch (e) {
+        failed.push(`${x.win.app || "?"} ${JSON.stringify(x.win.title)}: ${String(e?.message ?? e).slice(0, 120)}`);
+      }
+    }
+    await sleep(500);
+    const after = await readWindows();
+    const why2 = open.length ? unverifiable(after) : null;
+    if (why2 || !after && open.length) {
+      for (const t of done) audit({ action: "window_close_attempted_unverified", ok: false, window: t });
+      return { content: [text(`tried to close ${open.length} window(s) this server opened${done.length ? ` (${done.join("; ")})` : ""}${failed.length ? `; failed: ${failed.join("; ")}` : ""}, but the window list cannot be read afterwards \u2014 ${why2 ?? "not available"} \u2014 so it is NOT VERIFIED that they are closed and the ledger was left as it was. Check the apps by hand.`)], isError: true };
+    }
+    const still = new Set(openLedgerRows(ledger, after?.rows ?? []).map((x) => x.row));
+    const stamp = (/* @__PURE__ */ new Date()).toISOString();
+    for (const x of open) if (!still.has(x.row)) x.row.closed = stamp;
+    writeLedger(o.home, ledger);
+    for (const t of done) audit({ action: "window_closed_by_cleanup", ok: true, window: t });
+    return { content: [text(`closed ${open.length - still.size} of ${open.length} window(s) this server opened (never saving; never any other window)${done.length ? `:
+${done.join("\n")}` : ""}${still.size ? `
+${still.size} still open (a save sheet may need a person): ${failed.join("; ") || "listed by cleanup list"}` : ""}`)], ...still.size ? { isError: true } : {} };
   }
   let saveSeq = 0;
   function saveShot(png, a) {
@@ -1034,7 +1384,7 @@ function createDesktop(o) {
     audit({ action: "save_screenshot", file: path2.basename(full), bytes: png.length, ok: true });
     return `saved ${full} (${png.length} bytes)`;
   }
-  const errClass = (m) => /FAILSAFE/.test(m) ? "failsafe" : /STOPPED/.test(m) ? "stopped" : /Unattended mode never shows/.test(m) ? "permission_refused" : /permission dialog is open/.test(m) ? "dialog_open" : /did not come to the front|front app is still/.test(m) ? "focus_failed" : /permission|Accessibility|Screen Recording/i.test(m) ? "permission" : /pointer was moved/.test(m) ? "cursor_moved" : /input was ignored/.test(m) ? "input_ignored" : /allow-list/.test(m) ? "allow_list" : /outside the|coordinate must|region must/.test(m) ? "coordinate" : /timed? ?out|ETIMEDOUT|SIGTERM/i.test(m) ? "timeout" : /cliclick|type encoding/i.test(m) ? "backend" : "other";
+  const errClass = (m) => /FAILSAFE/.test(m) ? "failsafe" : /^runaway guard/.test(m) ? "runaway" : /refused: .*(front window|front-window)|does not match expect_front/.test(m) ? "front_guard" : /STOPPED/.test(m) ? "stopped" : /Unattended mode never shows/.test(m) ? "permission_refused" : /permission dialog is open/.test(m) ? "dialog_open" : /did not come to the front|front app is still/.test(m) ? "focus_failed" : /permission|Accessibility|Screen Recording/i.test(m) ? "permission" : /pointer was moved/.test(m) ? "cursor_moved" : /input was ignored/.test(m) ? "input_ignored" : /allow-list/.test(m) ? "allow_list" : /outside the|coordinate must|region must/.test(m) ? "coordinate" : /secure desktop|locked or disconnected|UIPI|session is (locked|disconnected)|workstation is locked/i.test(m) ? "blocked" : /timed? ?out|ETIMEDOUT|SIGTERM/i.test(m) ? "timeout" : /cliclick|type encoding/i.test(m) ? "backend" : "other";
   function summarize(sinceMin, logPath) {
     let rows = [];
     try {
@@ -1086,14 +1436,14 @@ function createDesktop(o) {
   async function guard() {
     if ((await perms()).accessibility === false) throw new Error("macOS permission missing: Accessibility is not granted to the app running this agent (System Preferences \u2192 Security & Privacy \u2192 Privacy \u2192 Accessibility), so clicks and keys would be silently ignored. Restart that app after granting.");
     if (stopLatched) {
-      if (!fs2.existsSync(stopFile) && !stopVanishLogged) {
+      if (!stopActive() && !stopVanishLogged) {
         stopVanishLogged = true;
         audit({ action: "stop_file_removed_while_latched", ok: false, err_class: "stopped" });
       }
       throw new Error(STOP_MSG(stopLatched));
     }
-    if (fs2.existsSync(stopFile)) {
-      stopLatched = "stop file present";
+    if (stopActive()) {
+      stopLatched = `stop file present (${stopFiles.filter((f) => fs2.existsSync(f)).join(", ")})`;
       throw new Error(STOP_MSG(stopLatched));
     }
     if (o.mode === "real") {
@@ -1106,8 +1456,7 @@ function createDesktop(o) {
         if (!onSpot) disarmedOnSpot = false;
         if (onSpot && !disarmedOnSpot) {
           disarmedOnSpot = true;
-          fs2.mkdirSync(o.home, { recursive: true });
-          fs2.writeFileSync(stopFile, `failsafe tripped ${(/* @__PURE__ */ new Date()).toISOString()} (cursor parked at the ${fc} failsafe spot)
+          writeStop(`failsafe tripped ${(/* @__PURE__ */ new Date()).toISOString()} (cursor parked at the ${fc} failsafe spot)
 `);
           stopLatched = `failsafe tripped: cursor parked at the ${fc} spot`;
           throw new Error(`FAILSAFE: ${STOP_MSG(stopLatched)}`);
@@ -1145,6 +1494,7 @@ function createDesktop(o) {
         } catch {
         }
       } else if (st.kind === "wait_window") out.push({ action: "windows", args: {} });
+      else if ((st.kind === "wait_until" || st.kind === "if") && (st.cond.kind === "window" || st.cond.kind === "no_window")) out.push({ action: "windows", args: {} });
       else if (st.kind === "action") out.push({ action: st.action.action, args: st.action });
     });
     return out;
@@ -1162,56 +1512,6 @@ function createDesktop(o) {
     if (READ_ONLY_ACTIONS.test(action)) return;
     const rows = await openDialogs();
     if (rows.length) throw new Error(`${action} not performed: ${dialogMessage(rows, true)}`);
-  }
-  async function runScript(textSrc, vars, depth, log, images) {
-    if (depth > 5) throw new Error("macro nesting deeper than 5 (a macro calling itself?)");
-    const lines = textSrc.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const ln = i + 1, t0 = Date.now(), pre = "  ".repeat(depth);
-      const st = parseLine(substitute(lines[i], vars, ln), ln);
-      if (!st) continue;
-      try {
-        if (st.kind === "set") {
-          vars[st.name] = st.value;
-          log.push(`${pre}L${ln} set ${st.name}`);
-          continue;
-        }
-        if (st.kind === "macro") {
-          const m = readMacro(st.name);
-          log.push(`${pre}L${ln} macro ${st.name}`);
-          await runScript(m.script, { ...vars, ...st.vars }, depth + 1, log, images);
-          continue;
-        }
-        if (st.kind === "wait_window") {
-          const re = new RegExp(st.pattern, "i"), end = Date.now() + st.timeoutS * 1e3;
-          let hit = false;
-          while (Date.now() < end) {
-            if (re.test(await backend.windows())) {
-              hit = true;
-              break;
-            }
-            await sleep(400);
-          }
-          if (!hit) throw new Error(`no window matching /${st.pattern}/ within ${st.timeoutS} s`);
-          log.push(`${pre}L${ln} wait_window ${st.pattern} \u2014 ${Date.now() - t0} ms`);
-          continue;
-        }
-        await dialogGate(String(st.action.action));
-        const r = await act({ screenshot: false, settle_ms: 150, _in_script: true, ...st.action });
-        if (r.isError) throw new Error(r.content?.[0]?.text ?? "failed");
-        const explicit = st.action.action === "zoom" || st.action.action === "screenshot";
-        for (const c of r.content ?? []) if (c.type === "image") {
-          const n = images.filter((x) => x.__k === (explicit ? "e" : "a")).length;
-          if (n < (explicit ? 6 : 3)) images.push({ __k: explicit ? "e" : "a", label: `[line ${ln}: ${st.action.action}]`, part: c });
-        }
-        audit({ action: st.action.action, via: "script", ms: Date.now() - t0, ok: true, chars: typeof st.action.text === "string" && (st.action.action === "type" || st.action.action === "fill_field") ? st.action.text.length : void 0 });
-        log.push(`${pre}L${ln} ${quietSrc(st)} \u2014 ${Date.now() - t0} ms`);
-      } catch (e) {
-        const m = String(e?.message ?? e);
-        audit({ action: st.action?.action ?? st.kind, via: "script", ms: Date.now() - t0, ok: false, err_class: errClass(m), error: m.slice(0, 300) });
-        throw new Error(m.startsWith("line ") ? m : `line ${ln} (${quietSrc(st)}): ${m}`);
-      }
-    }
   }
   async function validateOp(src, vars, liveMenus) {
     let names = [];
@@ -1547,6 +1847,53 @@ ${el.aid}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : !el.
     if (front) shotFront = front;
     return { s: sh, front };
   }
+  const keyNeedsGuard = (combo) => typeof combo === "string" && combo.trim().split(/\s+/).some((k) => !/^(?:(?:cmd|command|ctrl|control|alt|option|opt|super|win|meta)\+)/i.test(k) && !/^(?:cmd|command|super|win|meta)$/i.test(k));
+  async function frontGuard(a) {
+    if (!typeGuardOn) return;
+    const needs = a.action === "key" ? keyNeedsGuard(a.text) : /^(type|fill_field|set_value)$/.test(a.action);
+    if (!needs) return;
+    const what = a.action === "fill_field" ? "fill" : a.action;
+    const want = typeof a.expect_front === "string" && a.expect_front ? { re: a.expect_front } : null;
+    const named = [typeof a.app === "string" && a.app ? a.app : "", typeof a.window === "string" && a.window ? a.window : ""].filter(Boolean);
+    if (!want && !named.length && a.allow_front_change === true) return;
+    if (!want && !named.length && a._in_script && a._focus_set && a.action !== "set_value") return;
+    let cur = await frontSignature();
+    const say = (why) => new Error(`${what} refused: ${why}. The front window is "${cur ?? "unknown (this backend cannot read it)"}"; nothing was sent. Take a screenshot (it records the front window), focus the target (focus_window), or pass expect_front=<regex> / app / window (+ focus_first:true) or allow_front_change:true.`);
+    if (want) {
+      let re;
+      try {
+        re = new RegExp(want.re, "i");
+      } catch {
+        throw new Error(`expect_front is not a valid regex: ${want.re}`);
+      }
+      if (!cur || !re.test(cur)) throw say(`it does not match expect_front /${want.re}/`);
+      return;
+    }
+    if (named.length) {
+      const ok = () => !!cur && named.every((n) => cur.toLowerCase().includes(n.toLowerCase()));
+      if (!ok() && a.focus_first === true) {
+        try {
+          await backend.focus(a.app ?? a.window, a.app && a.window ? { title: a.window } : void 0);
+        } catch (e) {
+          throw say(`could not focus ${named.join(" / ")}: ${String(e?.message ?? e).slice(0, 120)}`);
+        }
+        await sleep(150);
+        cur = await frontSignature();
+      }
+      if (!ok()) throw say(`${named.map((n) => `"${n}"`).join(" / ")} is not the front window`);
+      return;
+    }
+    if (a.action === "set_value") {
+      const sc = ensureScan();
+      const app = sc?.app;
+      if (a.allow_front_change !== true && cur && app && !cur.toLowerCase().includes(app.toLowerCase())) throw say(`the element comes from a scan of ${app}, which is not in front`);
+      return;
+    }
+    if (a.allow_front_change === true || !cur) return;
+    if (a._in_script && a._focus_set) return;
+    if (!shotFront) throw say("no front-window reference exists in this process yet, so the keys could land in any application");
+    if (cur !== shotFront) throw say(`the front window changed since your last screenshot (was "${shotFront}")`);
+  }
   async function statePermitted() {
     if (await policy.known([AX, autoReq(SYSTEM_EVENTS)])) return true;
     W.lastError = `window snapshots need Accessibility + Automation for System Events (not granted): run \`${SETUP_COMMAND}\` once at the keyboard`;
@@ -1557,11 +1904,17 @@ ${el.aid}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : !el.
     if (backend.state && await statePermitted()) {
       const full = !hostState || W.polls % 5 === 0 || Date.now() - W.lastFullAt > 1e4;
       try {
-        const raw = await backend.state({ full });
+        let raw = await backend.state({ full });
         if (full) W.lastFullAt = Date.now();
         if (typeof raw.ms === "number") {
           W.innerMs.push(raw.ms);
           if (W.innerMs.length > 100) W.innerMs.shift();
+        }
+        if (raw.windows_error) {
+          W.errors++;
+          W.lastError = `window list unreadable \u2014 ${raw.windows_error}`.slice(0, 200);
+          const keep = hostState?.windows ?? [];
+          raw = { ...raw, windows: raw.partial ? keep.filter((w) => w.app === raw.app) : keep };
         }
         const s = mergeLight(hostState, raw);
         if (!raw.partial && hostState && hostState.windows.length >= 2 && s.windows.length === 0) {
@@ -1718,7 +2071,7 @@ ${el.aid}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : !el.
     const op = a.op ?? "status";
     if (op === "start") {
       await startWatch(a);
-      return { content: [text(`watching (every ${W.intervalMs} ms${W.paths.length ? `, folders: ${W.paths.join(", ")}` : ""}; guest ${W.guest}) \u2014 baseline ${hostState ? `${hostState.windows.length} windows, front ${hostState.app}` : "n/a (no state on this backend)"}. New events now ride on every desktop result; watch {op:"events"} lists them; log ${eventsFile}`)] };
+      return { content: [text(`watching (every ${W.intervalMs} ms${W.paths.length ? `, folders: ${W.paths.join(", ")}` : ""}; guest ${W.guest}) \u2014 baseline ${hostState ? `${hostState.windows_error ? `window list UNREADABLE (${hostState.windows_error.slice(0, 120)}), no window events` : `${hostState.windows.length} windows`}, front ${hostState.app}` : "n/a (no state on this backend)"}. New events now ride on every desktop result; watch {op:"events"} lists them; log ${eventsFile}`)] };
     }
     if (op === "stop") {
       stopWatch();
@@ -1781,7 +2134,13 @@ ${(await backend.windows()).split("\n").slice(0, a.limit ?? 12).join("\n")}`);
     if (hs) {
       L.push(`front: ${hs.app || "-"} ${q(hs.window)}${fmtFocus(hs.focus)}`);
       const lim = a.limit ?? 12;
-      L.push(`windows (${hs.windows.length}${hs.windows.length > lim ? `, first ${lim}` : ""}):`, ...hs.windows.slice(0, lim).map(winLine));
+      if (hs.windows_error) L.push(`windows: UNREADABLE \u2014 ${hs.windows_error}. This is NOT "no windows"; {action:"windows"} reads the list through the Accessibility API.`);
+      else L.push(`windows (${hs.windows.length}${hs.windows.length > lim ? `, first ${lim}` : ""}):`, ...hs.windows.slice(0, lim).map(winLine));
+    }
+    try {
+      const bl = backend.blocked ? await backend.blocked() : null;
+      if (bl) L.push(`BLOCKED: ${bl.note} (${bl.kind}) \u2014 input and capture fail until a person clears it; the tool never tries to get past it`);
+    } catch {
     }
     let gsSeen = null;
     if (fs2.existsSync(guestDir)) {
@@ -1818,7 +2177,7 @@ ${(await backend.windows()).split("\n").slice(0, a.limit ?? 12).join("\n")}`);
       delivered = evSeq;
     }
     const fc = await failsafeCorner().catch(() => null);
-    L.push(`safety: failsafe ${fc ?? "off"}${stopLatched ? ` \u2014 STOPPED by the user (${stopLatched}); do not act, report to the user` : fs2.existsSync(stopFile) ? " \u2014 STOPPED by the user; do not act, report to the user" : ""}`);
+    L.push(`safety: failsafe ${fc ?? "off"}${stopLatched ? ` \u2014 STOPPED by the user (${stopLatched}); do not act, report to the user` : stopActive() ? " \u2014 STOPPED by the user; do not act, report to the user" : ""}`);
     return { content: [{ type: "text", text: L.join("\n") }] };
   }
   const appsDir = path2.join(o.home, "apps");
@@ -2314,14 +2673,36 @@ ${v.line}` : ""}`;
   async function noWindowFor(want) {
     try {
       const w = String(await backend.windows());
+      if (windowListProblems(w).length) return false;
       return !w.toLowerCase().split("\n").some((l) => l.toLowerCase().startsWith(want.toLowerCase()));
     } catch {
       return false;
     }
   }
+  async function findElement(c) {
+    if (!backend.axScan) throw new Error(AX_ONLY);
+    const tree = await backend.axScan({ max: 250, depth: 12, budget_ms: 6e3 });
+    lastScan = { ...tree, at: Date.now() };
+    persist(axScanFile, lastScan);
+    const want = c.label.toLowerCase(), role = c.role?.toLowerCase().replace(/^ax/, "");
+    const cand = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().replace(/ax/g, "").includes(role) : true) && (el.w > 0 || el.h > 0 || !role));
+    const text = (el) => [el.t, el.d].map((x) => (x ?? "").toLowerCase());
+    const hit = cand.find(({ el }) => text(el).includes(want)) ?? cand.find(({ el }) => text(el).some((x) => x && x.includes(want)));
+    return hit ? { ref: `e${hit.i + 1}`, el: hit.el } : null;
+  }
+  async function resolveRef(a) {
+    const hit = await findElement({ role: a.role, label: String(a.label) });
+    if (!hit) throw new Error(`no element ${a.role ? `${a.role} ` : ""}${JSON.stringify(a.label)} in the front window (scan lists what is there)`);
+    return hit.ref;
+  }
   async function act(a) {
     const t0 = Date.now();
     if (a.action === "lease") return leaseOp(a);
+    if (a.action === "ack_runaway") {
+      const r = runaway.ack(a.reason);
+      return { content: [{ type: "text", text: r.message }], ...r.ok ? {} : { isError: true } };
+    }
+    if (a.action === "cleanup") return cleanupOp(a);
     if (a.action === "stats") {
       const vi = versionInfo();
       return { content: [{ type: "text", text: JSON.stringify({ ...summarize(a.since_min, a.log_path), running: vi.running, installed: vi.installed }, null, 1) }, ...vi.line ? [{ type: "text", text: vi.line }] : []] };
@@ -2359,34 +2740,76 @@ ${hotkeyCatalog(platformOf(a))}` }] };
     const text = (s) => ({ type: "text", text: s });
     const img = (s) => ({ type: "image", data: s.png.toString("base64"), mimeType: "image/png" });
     const settleOn = a.settle_until_change === true && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action);
-    const quickSig = async () => {
-      const [front, png] = await Promise.all([
-        (backend.state ? backend.state({ full: false, timeoutMs: 2e3 }).then((st) => `${st.app}|${st.window}`) : backend.frontApp ? backend.frontApp() : Promise.resolve("")).catch(() => ""),
-        backend.capture(64, 40).then((b) => createHash("md5").update(b).digest("hex")).catch(() => "")
-      ]);
-      return `${front}#${png}`;
+    const preSig = settleOn ? await changeSig() : null;
+    const adaptiveWait = settleCfg.mode === "adaptive" && typeof a.settle_ms !== "number" && !settleOn && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action) && a.action !== "run";
+    let point = null;
+    if (adaptiveWait && Array.isArray(a.coordinate)) {
+      try {
+        point = toScreen(a.coordinate, g);
+      } catch {
+      }
+    }
+    const preRoi = adaptiveWait ? await roiNow(g, point, true).catch(() => null) : null;
+    const preHash = adaptiveWait ? await screenHash(boxPx(preRoi, g), true).catch(() => null) : null;
+    let settledHash = null;
+    const settleWait = async (fixedMs) => {
+      if (typeof a.settle_ms === "number") {
+        await sleep(Math.max(0, Math.min(5e3, a.settle_ms)));
+        return "";
+      }
+      if (settleCfg.mode === "adaptive") {
+        try {
+          const mayOpen = /^(launch|menu|hotkey|focus_window|press|shortcut)$/.test(a.action) || createsWindow(a).length > 0 || a.action === "key" && keyNeedsGuard(a.text) === false;
+          const post = mayOpen ? await roiNow(g, point).catch(() => null) : preRoi;
+          const roi = preRoi && post ? unionBox(preRoi, post) : null;
+          const same = sameBox(roi, preRoi);
+          const io2 = { hash: () => screenHash(boxPx(roi, g), true), sleep, now: () => Date.now() };
+          const r = await adaptiveSettle(io2, { ...settleCfg.opts, capMs: Math.min(settleCfg.opts.capMs, Math.max(fixedMs, 100)), ...preHash && same ? { baseline: preHash } : {}, ...preHash && !same ? { startChanged: true } : {} });
+          settledHash = { last: r.hash, seen: new Set(r.seen), outcome: r.outcome, roi };
+          return ` \u2014 settle: ${r.outcome} (${Math.round(r.ms)} ms${r.changed ? "" : ", screen unchanged"}${roi ? `, region ${Math.round((roi[2] - roi[0]) / g.f)}x${Math.round((roi[3] - roi[1]) / g.f)}` : ", whole screen"}${r.outcome === "cap" ? "; the region never held still, frame returned as is" : ""})`;
+        } catch {
+        }
+      }
+      await sleep(fixedMs);
+      return "";
     };
-    const preSig = settleOn ? await quickSig() : null;
-    const after = async (msg) => {
+    const after = async (msg, remember = false) => {
       const want = a.screenshot ?? true;
-      if (!want) return { content: [text(msg + softNote)] };
+      if (!want) {
+        if (remember) {
+          const f = await frontSignature().catch(() => null);
+          if (f) shotFront = f;
+        }
+        return { content: [text(msg + softNote)] };
+      }
       let settled = "";
       if (preSig !== null) {
         const max = Math.max(0, Math.min(5e3, a.settle_ms ?? 1500));
         const t1 = Date.now();
         let changed = false;
         for (; ; ) {
-          if (await quickSig() !== preSig) {
+          if (await changeSig() !== preSig) {
             changed = true;
             break;
           }
           if (Date.now() - t1 >= max) break;
-          await sleep(Math.min(150, Math.max(0, max - (Date.now() - t1))));
+          await sleep(Math.min(60, Math.max(0, max - (Date.now() - t1))));
         }
-        if (changed) await sleep(120);
+        if (changed) await sleep(settleCfg.mode === "fixed" ? 120 : 60);
         settled = ` \u2014 settled: ${changed ? "changed" : "timeout"} (${Date.now() - t1} ms)`;
-      } else await sleep(Math.max(0, Math.min(5e3, a.settle_ms ?? 600)));
-      const { s, front } = await shotWithFront();
+      } else settled = await settleWait(600);
+      let { s, front } = await shotWithFront();
+      if (settledHash && settledHash.outcome !== "cap" && process.env.NEXUS_DESKTOP_SETTLE_VERIFY !== "0") {
+        const h1 = await screenHash(boxPx(settledHash.roi, g), true).catch(() => null);
+        if (h1 !== null && !settledHash.seen.has(h1)) {
+          const io3 = { hash: () => screenHash(boxPx(settledHash.roi, g), true), sleep, now: () => Date.now() };
+          const r2 = await adaptiveSettle(io3, { ...settleCfg.opts, baseline: h1, capMs: 400, quietMs: 120, minMs: 0 }).catch(() => null);
+          if (r2) {
+            ({ s, front } = await shotWithFront());
+            settled += ` \u2014 re-captured once: the region changed while the screenshot was being taken${r2.outcome === "cap" ? " and had not held still" : ""}`;
+          }
+        }
+      }
       return { content: [text(`${msg}${settled} \u2014 screenshot ${s.width}\xD7${s.height}${front ? ` \u2014 front: ${front}` : ""}`), img(s)] };
     };
     switch (a.action) {
@@ -2411,7 +2834,9 @@ ${hotkeyCatalog(platformOf(a))}` }] };
           permission_policy: policy.active ? "on" : "off",
           host_app: policy.active ? policy.host.name : void 0,
           stop_file: stopFile,
-          stopped: fs2.existsSync(stopFile),
+          shared_stop_file: sharedStop,
+          stopped: stopActive(),
+          runaway_guard: { ...runaway.status(), window_observation: obsError ? `UNAVAILABLE (${obsError.slice(0, 160)}): only the input-pattern limits apply` : winSnap ? winBad.size ? `ok, except ${[...winBad].slice(0, 5).join(", ")} (the windows of those apps could not be read and are not observed)` : "ok" : "not started (first action takes the baseline)" },
           launch_allow_list: apps
         })), text(`@nexus-cortex/desktop ${VERSION} (${backend.name}, ${o.mode})`), text(versionText())] };
       }
@@ -2420,10 +2845,10 @@ ${hotkeyCatalog(platformOf(a))}` }] };
         if (a.settle_until_change === true) {
           const max = Math.max(0, Math.min(5e3, a.settle_ms ?? 1500));
           const t1 = Date.now();
-          let prev = await quickSig(), stable = false;
+          let prev = await changeSig(), stable = false;
           while (Date.now() - t1 < max) {
-            await sleep(Math.min(150, Math.max(0, max - (Date.now() - t1))));
-            const cur = await quickSig();
+            await sleep(Math.min(60, Math.max(0, max - (Date.now() - t1))));
+            const cur = await changeSig();
             if (cur === prev) {
               stable = true;
               break;
@@ -2453,6 +2878,25 @@ ${hotkeyCatalog(platformOf(a))}` }] };
         const sv = saveShot(png, a);
         return { content: [text(`zoom of [${r.join(", ")}] \u2192 ${outW}\xD7${outH} (coordinates in this image are NOT screen coordinates)${sv ? ` \u2014 ${sv}` : ""}`), ...sv && a.return_image === false ? [] : [img({ png, width: outW, height: outH })]] };
       }
+      case "shot": {
+        const sc = Math.max(0.1, Math.min(2, Number(a.scale ?? 1)));
+        const r = a.region !== void 0 ? normRegion(a.region) : null;
+        if (a.region !== void 0 && !r) throw new Error("shot region must be [x1, y1, x2, y2] (or {x, y, width, height}) in screenshot pixels");
+        let png, w, h;
+        if (r) {
+          const p1 = toScreen([r[0], r[1]], g), p2 = toScreen([r[2], r[3]], g);
+          if (p2.x <= p1.x || p2.y <= p1.y) throw new Error("region must have x2 > x1 and y2 > y1");
+          w = Math.max(1, Math.round((r[2] - r[0]) * sc));
+          h = Math.max(1, Math.round((r[3] - r[1]) * sc));
+          png = await backend.capture(w, h, [p1.x, p1.y, p2.x, p2.y]);
+        } else {
+          w = Math.max(1, Math.round(g.sw * sc));
+          h = Math.max(1, Math.round(g.sh * sc));
+          png = await backend.capture(w, h);
+        }
+        const sv = saveShot(png, a);
+        return { content: [text(`shot ${w}\xD7${h}${r ? ` of [${r.join(", ")}]` : ""} at scale ${sc}${r ? " (coordinates in this image are NOT screen coordinates)" : ""}${sv ? ` \u2014 ${sv}` : ""}`), ...sv && a.return_image === false ? [] : [img({ png, width: w, height: h })]] };
+      }
       case "cursor_position": {
         const c = await backend.cursor();
         return { content: [text(JSON.stringify({ x: Math.round(c.x / g.f), y: Math.round(c.y / g.f) }))] };
@@ -2474,7 +2918,7 @@ ${hotkeyCatalog(platformOf(a))}` }] };
         persist(axScanFile, lastScan);
         const f = a.filter ?? {};
         const q2 = typeof f.hasText === "string" ? f.hasText.toLowerCase() : null;
-        const rows = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (f.interactive ? AX_INTERACTIVE.has(el.r) : true) && (f.role ? el.r.toLowerCase().includes(String(f.role).toLowerCase().replace(/^ax/, "")) : true) && (q2 ? `${el.t}
+        const rows = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (f.interactive ? AX_INTERACTIVE.has(el.r) : true) && (f.role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().includes(String(f.role).toLowerCase().replace(/^ax/, "")) : true) && (q2 ? `${el.t}
 ${el.d}
 ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0));
         const shown = rows.slice(0, a.limit ?? 120);
@@ -2530,6 +2974,16 @@ ${hotkeyCatalog(platformOf(a))}`)] };
     }
     leaseCheck(a);
     await guard();
+    {
+      const refuse = runaway.gate(a, !!a._in_script);
+      if (refuse) throw new Error(refuse);
+      if (!winSnap && !READ_ONLY_ACTIONS.test(a.action)) {
+        const r = await readWindows();
+        winSnap = r ? r.rows : null;
+        winBad = new Set(r ? r.bad.keys() : []);
+      }
+    }
+    await frontGuard(a);
     switch (a.action) {
       // 0.11.0: macOS native automation — scripts and the user's own Shortcuts instead of driving the UI (guarded + audited like any action)
       case "osa":
@@ -2582,19 +3036,6 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       }
       case "type": {
         if (typeof a.text !== "string" || !a.text) throw new Error("type needs text");
-        if (typeof a.expect_front === "string" && a.expect_front) {
-          let re;
-          try {
-            re = new RegExp(a.expect_front, "i");
-          } catch {
-            throw new Error(`expect_front is not a valid regex: ${a.expect_front}`);
-          }
-          const cur = await frontSignature();
-          if (!cur || !re.test(cur)) throw new Error(`type refused: the front window is "${cur ?? "unknown"}", which does not match expect_front /${a.expect_front}/ \u2014 bring the target to the front (focus_window, guest_focus or a click), then type`);
-        } else if (typeGuardOn && shotFront && !a.allow_front_change && !a._in_script) {
-          const cur = await frontSignature();
-          if (cur && cur !== shotFront) throw new Error(`type refused: the front window changed since your last screenshot (was "${shotFront}", now "${cur}") \u2014 keys would go to the new front window. Take a screenshot or focus the target, then type (allow_front_change:true to type anyway, or pass expect_front=<regex>)`);
-        }
         let typed = a.text, enter = a.press_enter === true || a.press_enter === "true", trailing = false;
         if (!enter && backend.name.startsWith("macos") && /[\r\n]$/.test(typed) && typed.replace(/[\r\n]+$/, "")) {
           typed = typed.replace(/[\r\n]+$/, "");
@@ -2634,7 +3075,11 @@ ${hotkeyCatalog(platformOf(a))}`)] };
         if (typeof a.text === "string" && a.text.length) await backend.type(a.text, { via: a.type_via, charDelayMs: a.char_delay_ms, pasteKey: a.paste_key });
         const commit = typeof a.commit_key === "string" && !/^(none|)$/i.test(a.commit_key.trim()) ? a.commit_key : null;
         if (commit) await backend.key(commit);
-        await sleep(Math.max(0, Math.min(5e3, a.settle_ms ?? 400)));
+        if (a._no_zoom) {
+          if (typeof a.settle_ms === "number") await sleep(Math.max(0, Math.min(5e3, a.settle_ms)));
+          return { content: [text(`filled field at [${a.coordinate}] (${sel}${a.escape_first ? " + Escape" : ""}, ${a.text?.length ?? 0} chars${a.type_via === "paste" ? " via paste" : a.char_delay_ms ? ` @${a.char_delay_ms} ms/char` : ""}${commit ? `, then ${commit}` : ", no commit key"}) \u2014 no zoom in run (add: zoom X1,Y1,X2,Y2 or shot region=\u2026 to verify)`)] };
+        }
+        await settleWait(400);
         const half = { w: Math.round(240 * g.f), h: Math.round(30 * g.f) };
         const r = [Math.max(0, p.x - half.w), Math.max(0, p.y - half.h), Math.min(g.w, p.x + half.w), Math.min(g.h, p.y + half.h)];
         const zw = Math.min(960, (r[2] - r[0]) * 2), zh = Math.round(zw * (r[3] - r[1]) / (r[2] - r[0]));
@@ -2648,6 +3093,7 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       }
       case "press": {
         if (!backend.axAct) throw new Error(AX_ONLY);
+        if (!a.ref && a.label) a = { ...a, ref: await resolveRef(a) };
         const el = refEl(a.ref);
         const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: "press" });
         if (!r.ok) {
@@ -2662,6 +3108,7 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       case "set_value": {
         if (!backend.axAct) throw new Error(AX_ONLY);
         if (typeof a.text !== "string") throw new Error("set_value needs text");
+        if (!a.ref && a.label) a = { ...a, ref: await resolveRef(a) };
         const el = refEl(a.ref);
         const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: "set", value: a.text });
         const okv = r.v === a.text;
@@ -2698,9 +3145,23 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       case "run": {
         const src = a.macro ? readMacro(a.macro).script : a.script;
         if (typeof src !== "string" || !src.trim()) throw new Error("run needs script (desktop script lines) or macro (a saved macro name)");
+        const prog = compileProgram(src, { vars: { ...a.vars ?? {} }, readMacro: (n) => {
+          try {
+            return readMacro(n);
+          } catch {
+            return null;
+          }
+        } });
+        const runnable = process.env.NEXUS_DESKTOP_RUN_PRECHECK === "0" ? { ...prog, errors: [] } : prog;
+        if (runnable.errors.length) return { content: [text(`script NOT RUN (nothing was executed) \u2014 ${runnable.errors.length} error(s) found before the first step:
+${runnable.errors.map((e) => `  ${humanLabel(e.label)}: ${e.message}`).join("\n")}
+run {script, validate:true} also checks hotkey names, menu paths and the allow-list.`)], isError: true };
+        const countCreators = (steps) => steps.reduce((n, st) => n + (st.kind === "act" ? createsWindow(fromRequest(st.req)).length : st.kind === "if" ? Math.max(countCreators(st.then), countCreators(st.else)) : 0), 0);
+        lastRunCreators = countCreators(runnable.steps);
+        if (lastRunCreators > maxScriptWindows) return { content: [text(`runaway guard: this script would create ${lastRunCreators} windows (more than ${maxScriptWindows}); NOTHING was run. A window-creating input (cmd+n, cmd+t, ctrl+n, launch, File > New ...) is never looped: open what the task needs with a few separate, observed steps. Lever: NEXUS_DESKTOP_MAX_SCRIPT_WINDOWS=<n>.`)], isError: true };
         if (policy.active && policy.unattended) await policy.enforce(requirementsForScript(collectSteps(src, { ...a.vars ?? {} }, a.macro ? 1 : 0)), "run");
-        const log = [], images = [];
-        const imgParts = () => images.flatMap((x) => [text(x.label), x.part]);
+        const fixedMode = settleCfg.mode === "fixed", fillZoom = /^(1|true|on)$/i.test(process.env.NEXUS_DESKTOP_RUN_FILL_ZOOM ?? "");
+        const pngWH = (b) => b.length > 24 && b.subarray(1, 4).toString() === "PNG" ? { width: b.readUInt32BE(16), height: b.readUInt32BE(20) } : { width: 0, height: 0 };
         const me = asName(a);
         const hb = me ? setInterval(() => {
           try {
@@ -2709,27 +3170,104 @@ ${hotkeyCatalog(platformOf(a))}`)] };
           } catch {
           }
         }, Math.max(2e3, Math.floor(leaseTtlMs / 4))) : null;
+        let focusSet = false;
+        const FOCUSING = /^(left_click|right_click|middle_click|double_click|triple_click|left_click_drag|focus_window|launch|menu|hotkey|press|fill_field|shortcut|osa|macshortcut|guest_focus)$/;
+        const io = {
+          async act(step) {
+            const t1 = Date.now(), action = step.action, args = fromRequest(step.req);
+            try {
+              await dialogGate(action);
+              const r = await act({ screenshot: false, ...fixedMode ? { settle_ms: 150 } : {}, _in_script: true, _focus_set: focusSet, ...a.expect_front ? { expect_front: a.expect_front } : {}, ...!fillZoom ? { _no_zoom: true } : {}, ...args });
+              if (FOCUSING.test(action) || action === "key" && !keyNeedsGuard(args.text)) focusSet = true;
+              if (r.isError) throw new Error(r.content?.[0]?.text ?? "failed");
+              const frames = [];
+              let t;
+              for (const c of r.content ?? []) {
+                if (c.type === "image") {
+                  const png = Buffer.from(c.data, "base64");
+                  frames.push({ png, ...pngWH(png) });
+                } else if (t === void 0 && /^(scan|grab)$/.test(action)) t = c.text;
+              }
+              audit({ action, via: "script", ms: Date.now() - t1, ok: true, chars: typeof args.text === "string" && (action === "type" || action === "fill_field") ? args.text.length : void 0 });
+              return { ...t !== void 0 ? { text: t } : {}, frames };
+            } catch (e) {
+              const m = String(e?.message ?? e);
+              audit({ action, via: "script", ms: Date.now() - t1, ok: false, err_class: errClass(m), error: m.slice(0, 300) });
+              throw e;
+            }
+          },
+          async front() {
+            try {
+              if (backend.state && await policy.known([AX, autoReq(SYSTEM_EVENTS)])) {
+                const st = await backend.state({ full: false, timeoutMs: 4e3 });
+                return { app: st.app, window: st.window };
+              }
+              if (backend.frontApp) return { app: await backend.frontApp(), window: "" };
+            } catch {
+            }
+            return { app: "", window: "" };
+          },
+          windows: () => backend.windows(),
+          async element(c) {
+            if (!backend.axScan) return null;
+            const hit = await findElement(c);
+            return { found: !!hit, enabled: !!hit?.el.e };
+          },
+          hash: (r) => screenHash(r),
+          async observe(mode, region) {
+            if (mode === "text") {
+              const f = await io.front();
+              return { text: `front: ${f.app || "-"}${f.window ? ` \u2014 ${f.window}` : ""}` };
+            }
+            const r = mode === "region" ? await act({ action: "zoom", region, zoom_factor: 1, _in_script: true }) : await act({ action: "screenshot", _in_script: true });
+            const im = (r.content ?? []).find((c) => c.type === "image");
+            const tx = (r.content ?? []).find((c) => c.type === "text");
+            if (!im) return { text: tx?.text };
+            const png = Buffer.from(im.data, "base64");
+            return { text: tx?.text, frame: { png, ...pngWH(png) } };
+          },
+          sleep,
+          now: () => Date.now()
+        };
+        const ret = prog.ret ?? (a.return ? { mode: String(a.return), region: a.region !== void 0 ? normRegion(a.region) ?? void 0 : void 0 } : a.screenshot === false ? { mode: "none" } : { mode: "full" });
+        let rep;
         try {
-          await runScript(src, { ...a.vars ?? {} }, a.macro ? 1 : 0, log, images);
-        } catch (e) {
-          return { content: [text(`script STOPPED at ${e?.message ?? e}
-${log.join("\n")}`), ...imgParts()], isError: true };
+          rep = await runProgram({ ...runnable, ret }, io, {});
         } finally {
           if (hb) clearInterval(hb);
         }
-        const parts = [text(`script ok \u2014 ${log.length} steps in ${Date.now() - t0} ms
-${log.join("\n")}${softNote}`), ...imgParts()];
-        if (a.screenshot !== false) {
-          const s2 = await shot();
-          parts.push(text(`screenshot ${s2.width}\xD7${s2.height}`), img(s2));
+        const lines = rep.steps.filter((r) => r.status !== "skipped").map((r) => `${r.label} ${r.display}${r.kind === "if" || /^(wait_|scan|shot|zoom)/.test(r.kind) ? ` [${r.kind}]` : ""} \u2014 ${r.ms} ms${r.status === "ok" ? "" : ` \u2014 ${r.status.toUpperCase()}`}${r.note && (r.kind === "if" || r.kind.startsWith("wait_") || r.status !== "ok") ? ` \u2014 ${r.note}` : ""}`);
+        const jsonPart = (extra) => text(`run-result ${JSON.stringify({ ok: rep.ok, ms: rep.ms, steps: rep.steps.map((r) => ({ n: r.n, label: r.label, kind: r.kind, status: r.status, ms: r.ms })), ...extra })}`);
+        const parts = [];
+        const framePart = (f) => [text(f.label ?? "frame"), img({ png: f.png, width: f.width, height: f.height })];
+        if (!rep.ok) {
+          const f = rep.failure;
+          const st = f.front ? `
+state at that point: front "${f.front.app || "-"}${f.front.window ? ` \u2014 ${f.front.window}` : ""}"` : "";
+          parts.push(text(`script STOPPED at ${humanLabel(f.step.label)} (${f.step.display}), step ${f.step.n}: ${f.message}${st}
+${lines.join("\n")}`), ...rep.frames.flatMap(framePart));
+          try {
+            const gg = geo ?? await geometry();
+            const crop = f.at ? await act({ action: "zoom", region: [Math.max(0, f.at[0] - 200), Math.max(0, f.at[1] - 130), Math.min(gg.sw, f.at[0] + 200), Math.min(gg.sh, f.at[1] + 130)], zoom_factor: 1, _in_script: true }) : await act({ action: "shot", scale: 0.5, _in_script: true });
+            const im = (crop.content ?? []).find((c) => c.type === "image");
+            if (im) parts.push(text(f.at ? `[failure: region around ${f.at.join(",")}]` : "[failure: whole screen at half size]"), im);
+          } catch {
+          }
+          parts.push(jsonPart({ failed: { n: f.step.n, label: f.step.label, status: f.step.status } }));
+          return { content: parts, isError: true };
         }
+        parts.push(text(`script ok \u2014 ${rep.steps.filter((r) => r.kind !== "if").length} steps in ${Date.now() - t0} ms
+${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
+        if (rep.final?.frame) parts.push(text(`${rep.final.text ?? "final observation"}`), img({ png: rep.final.frame.png, width: rep.final.frame.width, height: rep.final.frame.height }));
+        else if (rep.final?.text) parts.push(text(rep.final.text));
+        parts.push(jsonPart({ return: rep.final?.mode ?? "none" }));
         return { content: parts };
       }
       case "launch": {
         if (!a.app) throw new Error("launch needs app");
         const before = await frontNow();
         await backend.launch(a.app);
-        if (!backend.frontApp) return after(`launched ${a.app}`);
+        if (!backend.frontApp) return after(`launched ${a.app}`, true);
         let v = await settleFront(a.app, before, 3e3);
         if (!v.matched && !v.changed && backend.activateApp) {
           try {
@@ -2739,7 +3277,7 @@ ${log.join("\n")}${softNote}`), ...imgParts()];
           v = await settleFront(a.app, before, 1500);
         }
         if (!v.matched && !v.changed && v.now) throw new Error(`launch: "${a.app}" was opened but did not come to the front \u2014 the front app is still "${v.now}" (it may still be starting; take a screenshot, or focus_window it)`);
-        return after(`launched ${a.app}${v.now ? ` \u2014 front app now "${v.now}"${v.matched ? "" : " (not the name you gave \u2014 check)"}` : ""}`);
+        return after(`launched ${a.app}${v.now ? ` \u2014 front app now "${v.now}"${v.matched ? "" : " (not the name you gave \u2014 check)"}` : ""}`, true);
       }
       case "focus_window": {
         const w = a.app ?? a.window;
@@ -2747,7 +3285,7 @@ ${log.join("\n")}${softNote}`), ...imgParts()];
         if (!w) throw new Error("focus_window needs `window` (window id, title, or app name) \u2014 `app` also accepted");
         if (!backend.frontApp) {
           await backend.focus(w, { title });
-          return after(`focused ${title ?? w}`);
+          return after(`focused ${title ?? w}`, true);
         }
         const before = await frontNow();
         const errs = [];
@@ -2794,7 +3332,7 @@ ${log.join("\n")}${softNote}`), ...imgParts()];
             }
             tnote = ok ? ` \u2014 front window ${JSON.stringify(seen)} matches the title` : " \u2014 raised the window with that title (its title is not re-read: window snapshots need System Events)";
           }
-          return after(`focused ${w}${title ? ` / ${JSON.stringify(title)}` : ""} \u2014 front app now "${v.now}"${v.matched ? "" : " (not the name you gave \u2014 check)"}${tnote}`);
+          return after(`focused ${w}${title ? ` / ${JSON.stringify(title)}` : ""} \u2014 front app now "${v.now}"${v.matched ? "" : " (not the name you gave \u2014 check)"}${tnote}`, true);
         }
         const noWin = await noWindowFor(w);
         throw new Error(`focus_window: "${w}" did not come to the front \u2014 the front app is still "${v.now || before || "unknown"}" after System Events frontmost and activate-by-name${errs.length ? ` (${errs.join("; ")})` : ""}.${noWin ? ` "${w}" has no accessibility window.` : ""}${VM_RE.test(w) ? VM_NOTE : ""}`);
@@ -2807,9 +3345,18 @@ ${log.join("\n")}${softNote}`), ...imgParts()];
   return {
     backend,
     stopFile,
+    sharedStopFile: sharedStop,
+    runaway,
     logFile,
     act,
     stopWatch,
+    async close() {
+      stopWatch();
+      try {
+        await backend.close?.();
+      } catch {
+      }
+    },
     async handle(a0) {
       const t0 = Date.now();
       const argNotes = [];
@@ -2850,12 +3397,18 @@ ${log.join("\n")}${softNote}`), ...imgParts()];
           return noteArgs(await decorate({ content: [{ type: "text", text: `desktop ${a.action} failed: ${m}` }], isError: true }));
         }
         const r = await act(a);
+        if (!r.isError) {
+          const trip = await runawayAfter(a).catch(() => null);
+          if (trip) r.content = [...r.content, { type: "text", text: trip }];
+        }
         if (a.action !== "stats") audit({ ...base(), ok: !r.isError });
         if (dlg.length) r.content = [...r.content, { type: "text", text: `NOTE: ${dialogMessage(dlg, false)}` }];
         return noteArgs(await decorate(r));
       } catch (e) {
         let m = String(e?.message ?? e);
-        if (!dlg.length && /osascript|execution error|timed out|\(-\d+\)/i.test(m)) {
+        const windowsRefused = a.action === "windows" && (e?.code === "PERMISSION_REFUSED" || m.startsWith(WINDOWS_NOT_PERMITTED));
+        if (windowsRefused && !m.startsWith(WINDOWS_NOT_PERMITTED)) m = windowsRefusalText(Array.isArray(e?.missing) ? e.missing : [], policy.host);
+        else if (!dlg.length && /osascript|execution error|timed out|\(-\d+\)/i.test(m)) {
           const rows = await openDialogs(true);
           if (rows.length) {
             dlg = rows;
@@ -2863,22 +3416,43 @@ ${log.join("\n")}${softNote}`), ...imgParts()];
           }
         }
         audit({ ...base(), ok: false, err_class: errClass(m), error: m.slice(0, 300), ...e?.needs ? { needs: e.needs } : {} });
-        return noteArgs(await decorate({ content: [{ type: "text", text: `desktop ${a.action} failed: ${m}` }], isError: true }));
+        return noteArgs(await decorate({ content: [{ type: "text", text: windowsRefused ? m : `desktop ${a.action} failed: ${m}` }], isError: true }));
       }
     }
   };
 }
 var DESCRIPTION = `KEYBOARD FIRST (standing rule): on any program you have not driven before, FIRST build its keyboard/shortcut schema \u2014 menu {list:true} (every menu item with its shortcut, macOS), hotkey {list:true}, on Windows the Alt-letter menus and underlined accelerators (Alt, then the letters; F10; Shift+F10 context menu), and the app's own shortcut list (Help / Keyboard Shortcuts / its docs) \u2014 then drive it by keys, run scripts and macros. Mouse clicks are the LAST resort (no key path exists) or for gates that need human-like movement.
 NATIVE AUTOMATION FIRST on macOS (0.11): before driving the UI, check whether a script reaches it \u2014 osa {source, lang?:"applescript"|"jxa", validate?:true} compiles (validate) or runs an AppleScript/JXA (errors come back with line or character position, error number and a permission hint), and macshortcut {op:"list"} / {op:"run", name, input?, output_type?} runs the user's EXISTING Shortcuts (System Settings toggles and Maps/Freeform/Screenshot are reachable only through Shortcuts/App Intents). Validate a script before running it.
+RUN IS THE NORMAL WAY TO ACT (0.14): any sequence you can foresee goes into ONE run call \u2014 a script of one command per line \u2014 not one call per step: it costs one model round trip instead of one per step (measured on 0.13.0: five default calls 4.7 s, the same five steps as one run 0.3-0.6 s), and the result is ONE observation of your choosing instead of a screenshot per step. Besides the step lines listed under FASTEST PATH (4): wait 250ms (a bare number is seconds) \xB7 wait_change [region=X1,Y1,X2,Y2] [timeout=MS] (the screen, or a region, differs from before the last acting step; cheap hash, no screenshots) \xB7 wait_until COND [timeout=MS] \xB7 if COND / else / end (ONE level, no loops) \xB7 scan / press ROLE "LABEL" / set_value ROLE "LABEL" -- TEXT (accessibility elements, macOS and Windows) \xB7 shot [region=X1,Y1,X2,Y2] [scale=0.5] \xB7 return none | full | text | region X1,Y1,X2,Y2 (the final observation; default full screenshot, none = nothing, text = the front window only). COND is front REGEX | title REGEX | window REGEX (matched against each row and each column of the window list, so ^Save As$ works) | no_window REGEX | element ROLE "LABEL" | enabled ROLE "LABEL" | changed [region=\u2026]. The whole script is checked BEFORE the first step; a failing step stops the run and reports which step, the front window at that point, per-step timings and a crop of the screen around the failure. Prefer keys to clicks inside a script (Tab between fields, Return to confirm, hotkey go_to_folder in a file dialog). Example, export through a file dialog (one call):
+hotkey save_as
+wait_until window Save|Export timeout=4000
+type -- report.csv
+key Return
+wait_until no_window Save|Export timeout=5000
+return text
+Example, fill a 4-field dialog (one call; click the first field, Tab between the rest):
+click 320,140
+type -- Ada
+key Tab
+type -- Lovelace
+key Tab
+type -- ada@example.org
+key Tab
+type -- 12 Main St
+key Return
+wait_until no_window New contact timeout=3000
+return region 200,100,700,500
+Single-action calls still work unchanged; use them to look (screenshot, context) or when the next step depends on what you see.
 See and drive the WHOLE screen with mouse and keyboard (not just a browser page). Use when a task needs other apps (Disk Utility, Terminal, Finder, installers, system dialogs). Take a screenshot first; coordinates are pixels IN THAT SCREENSHOT at the size "info" reports (info.screenshot) \u2014 if your viewer shows the image downscaled, scale your coordinates back up first (0.2.3 field trap: a 640-wide render of a 1280-wide shot put a click in the wrong menu).
-FASTEST PATH (keyboard first) \u2014 always try in this order, clicks LAST: (1) a native shortcut: hotkey {name} (hotkey {list:true} = the catalog: spotlight, go_to_folder (works in every Open/Save dialog: type a path + Return \u2014 the whole file-picker flow: cmd+shift+g, type the folder path, Return, then the panel's Open/Upload button and a browser confirm sheet ("Upload N files to this site?") may each need ONE click, Return did not confirm them; WARNING: a native open panel shows the LAST-USED folder's file names in the screenshot, which can be personal files), help_search (runs ANY menu item by typing its name + Return), save_as, app_switcher, menu_bar \u2026; platform:"win" for a Windows VM) or key {text}; (2) a menu item BY NAME: menu {path:"File > Export > History", app?} (menu {list:true, top?} shows every item WITH its existing shortcut \u2014 macOS); (3) for a menu item you will use repeatedly that has no shortcut: shortcut {op:"set", app, menu_item, keys:"cmd+opt+e"} creates a real macOS App Shortcut (the app must be quit + reopened; op:"remove" undoes it); (4) a whole multi-step task in ONE call: run {script} \u2014 one command per line: hotkey NAME \xB7 key COMBO\u2026 \xB7 type [enter] TEXT \xB7 paste TEXT \xB7 fill X,Y [commit=tab|enter|none] [delay=MS] [escape] [paste] -- TEXT \xB7 click|dclick|tclick|rclick X,Y \xB7 move X,Y \xB7 drag X1,Y1 X2,Y2 \xB7 scroll X,Y DIR [N] \xB7 menu A > B [@App] \xB7 shortcut App | Item | keys \xB7 launch APP \xB7 focus WINDOW (or focus APP | TITLE) \xB7 wait SECONDS (1\u20132, never milliseconds) \xB7 wait_window REGEX [S] \xB7 zoom X1,Y1,X2,Y2 \xB7 screenshot \xB7 set NAME VALUE \xB7 macro NAME [k=v\u2026] \xB7 # comment; \${name} = a variable; stops at the first failing line and says which; save a working sequence with macro {op:"save", name, script, description} and replay it with run {macro, vars} \u2014 macros are your own created shortcuts (macro {op:"list"}) \u2014 CHECK a new or long script FIRST with run {script, validate:true} (or macro {op:"validate", name}): nothing runs, every line is checked (vars, hotkey names, key combos, live menu paths, nested macros, allow-list, coordinates) and errors come back with line numbers + suggestions; (5) only then single clicks.
+FASTEST PATH (keyboard first) \u2014 always try in this order, clicks LAST: (1) a native shortcut: hotkey {name} (hotkey {list:true} = the catalog: spotlight, go_to_folder (works in every Open/Save dialog: type a path + Return \u2014 the whole file-picker flow: cmd+shift+g, type the folder path, Return, then the panel's Open/Upload button and a browser confirm sheet ("Upload N files to this site?") may each need ONE click, Return did not confirm them; WARNING: a native open panel shows the LAST-USED folder's file names in the screenshot, which can be personal files), help_search (runs ANY menu item by typing its name + Return), save_as, app_switcher, menu_bar \u2026; platform:"win" for a Windows VM) or key {text}; (2) a menu item BY NAME: menu {path:"File > Export > History", app?} (menu {list:true, top?} shows every item WITH its existing shortcut \u2014 macOS); (3) for a menu item you will use repeatedly that has no shortcut: shortcut {op:"set", app, menu_item, keys:"cmd+opt+e"} creates a real macOS App Shortcut (the app must be quit + reopened; op:"remove" undoes it); (4) a whole multi-step task in ONE call (this is the normal way to act, see RUN IS THE NORMAL WAY): run {script} \u2014 one command per line: hotkey NAME \xB7 key COMBO\u2026 \xB7 type [enter] TEXT \xB7 paste TEXT \xB7 fill X,Y [commit=tab|enter|none] [delay=MS] [escape] [paste] -- TEXT \xB7 click|dclick|tclick|rclick X,Y \xB7 move X,Y \xB7 drag X1,Y1 X2,Y2 \xB7 scroll X,Y DIR [N] \xB7 menu A > B [@App] \xB7 shortcut App | Item | keys \xB7 launch APP \xB7 focus WINDOW (or focus APP | TITLE) \xB7 wait SECONDS (1\u20132) or wait 250ms \xB7 wait_window REGEX [S] \xB7 zoom X1,Y1,X2,Y2 \xB7 screenshot \xB7 set NAME VALUE \xB7 macro NAME [k=v\u2026] \xB7 # comment; \${name} = a variable; stops at the first failing line and says which; save a working sequence with macro {op:"save", name, script, description} and replay it with run {macro, vars} \u2014 macros are your own created shortcuts (macro {op:"list"}) \u2014 CHECK a new or long script FIRST with run {script, validate:true} (or macro {op:"validate", name}): nothing runs, every line is checked (vars, hotkey names, key combos, live menu paths, nested macros, allow-list, coordinates) and errors come back with line numbers + suggestions; (5) only then single clicks.
 CONTEXT + EVENTS (0.6): context = one compact header (front app + window + focused element, every window, the Windows guest's front window and focus when its helper runs, scan freshness, watch state, recent events, safety) \u2014 call it FIRST and whenever you are unsure what is on screen; it is far cheaper than a screenshot. watch {op:"start", paths?, interval_ms?, guest?} then streams events (app_activated, window_opened [dialog], window_closed, window_focused, window_retitled, focus_changed, value_changed as a character COUNT only, app_launched/quit, file_created/changed/removed in watched folders, guest:\u2026 for the VM) and EVERY later desktop result ends with the events you have not seen, split into "during this action" (its effects: the dialog that opened, the window that closed) and "since your last call" (things that happened on their own: a download landing, an alert). React to events instead of re-screenshotting; watch {op:"events"} lists them, watch {op:"status"} shows poll cost. Acting on a ref whose window has since closed or been retitled returns a WARNING \u2014 rescan. Events are also appended to desktop-events.jsonl in the home folder.
 BUS (0.8): bus {op:"start", key_file, host?, titles?} forwards watch events + the front-window snapshot to the user's own Nexus Terminal (CORTEX sees them as DESKTOP:<host> events and a "Remote desktops" line) through the inbound relay with the user's nrl_ key \u2014 one-way, nothing drives this machine back. bus {op:"status"} shows whether the SPA claimed the first batch. Needs the SPA open and signed in.
 APP PROFILES (0.7): an app profile is the operating manual + keyboard schema for ONE application (contexts, shortcuts with verified flags, named macros). When the app in front has a profile, context says so and lists the keys valid in the current context. app {op:"list"} \xB7 app {op:"show", name} (read it BEFORE driving the app) \xB7 app {op:"run", name, id, vars?} runs a shortcut or macro by id \xB7 after an UNVERIFIED one works, app {op:"verify", name, id}; when something differs, app {op:"note", name, text} \u2014 the profile is how the next agent drives the app faster. Profiles are JSON files in the apps folder of the home (app {op:"save", profile_json} writes one).
 PERCEPTION (macOS apps \u2014 nexus-sense scan/grab parity): scan {app?, window?, filter?: {role?, hasText?, interactive?}, depth?, max?} (cost grows with the element count \u2014 on macOS 11 about 0.15\u20130.25 s per element; big windows: pass window + depth 3\u20135 + a filter up front) lists the window's accessibility elements as refs e1\u2026eN with role, title, value and screenshot-px center \u2014 read text and find controls WITHOUT screenshots; grab {ref | coordinate} returns one element's full details (complete value text, enabled, children); press {ref} activates it via AXPress (works even when covered; falls back to a center click); set_value {ref, text} writes a text field directly and verifies by reading it back (no typing, no dropped keys); clicks also take ref. Prefer scan \u2192 press/set_value over screenshot \u2192 coordinates. INSIDE A WINDOWS VM (macOS accessibility cannot see guest controls): guest_scan {window?, filter?} / guest_grab {ref} / guest_press {ref} / guest_set_value {ref, text} / guest_windows / guest_focus {window} / guest_ping talk to the in-guest helper (guest/nexus-guest-uia.ps1, Windows UI Automation, started once inside the VM; refs g1\u2026gN; positions are GUEST pixels \u2014 on a Retina host they can be 2\xD7 the host screenshot pixels, so prefer guest_press/guest_set_value, which need no coordinates). Some apps draw custom widgets with no UI Automation controls (FXCM Trading Station: guest_scan shows only anonymous panes) \u2014 drive those by screenshot + keyboard/macros; the helper shines on native dialogs (Run, Save As, Explorer). On Windows 7 guests many controls are MSAA-bridged: role shows as Pane (the row then shows the class, e.g. Pane[Edit]; filter {interactive:true} matches by class too) and they expose NO UI Automation patterns \u2014 so guest PERCEPTION = names / classes / automation ids, guest ACTION = keyboard (focus the window, Tab / Alt+letter / accelerators, type) rather than guest_press/guest_set_value. Refs (e\u2026 and g\u2026) survive a restart: the last scan of each kind is kept in the session home. Without the helper there: screenshot/zoom + keyboard/macros.
 Actions (Anthropic computer-use names): screenshot \xB7 info \xB7 left_click/right_click/middle_click/double_click/triple_click {coordinate} \xB7 mouse_move {coordinate} \xB7 left_click_drag {start_coordinate, coordinate} \xB7 scroll {coordinate?, scroll_direction, scroll_amount} (with a coordinate it scrolls the PANE UNDER THAT POINT \u2014 grids, lists, side panels) \xB7 fill_field {coordinate, text, select?, escape_first?, commit_key?, type_via?, char_delay_ms?} \u2014 PREFERRED for any input box, ONE call: click + select + type + commit, returns a zoom of the field. DATE/TIME FIELDS: never page through a calendar \u2014 fill_field on the field's text with the date in the format the field displays (escape_first:true if a calendar pops up, char_delay_ms 40\u201360, commit_key "Tab"; segmented pickers advance on '/' or Right) \xB7 type {text, type_via?: "paste", char_delay_ms?} (if characters drop or garble \u2014 VMs, remote desktops, legacy apps \u2014 use type_via:"paste", or char_delay_ms 40\u201380) \xB7 key {text: "Return" | "cmd+space" | "ctrl+shift+t", space-separated for a sequence} \xB7 cursor_position \xB7 wait {duration s} \xB7 zoom {region [x1,y1,x2,y2]} (read small text) \xB7 launch {app} (allow-listed) \xB7 windows (list) \xB7 focus_window {window} \xB7 stats {since_min?} (per-action counts, errors, p50/p95 ms from the audit log \u2014 attach to feedback).
-PERMISSIONS (0.13, macOS): macOS asks the app that hosts you (iTerm2, Terminal ...) for Accessibility, Screen Recording and, per target app, Automation. When nobody is at the keyboard (NEXUS_DESKTOP_UNATTENDED=1, or no terminal) an operation whose permission is not known-granted is REFUSED before it can raise a dialog, with the exact fix (the person runs setup-permissions once); the refusal is audited. A macOS permission dialog already on screen is reported ("a macOS permission dialog is open: \u2026") and mutating actions wait \u2014 you never click Allow. info shows unattended + host_app. focus_window {app, title} raises the window whose title contains title (iTerm2 / Terminal windows share one process). type {text, press_enter:true} sends Return as its own key event and says so. screenshot / zoom {save:true | path:"name.png"} writes the PNG under the home screenshots folder (or NEXUS_DESKTOP_SAVE_DIRS) and returns the file name (return_image:false = name only). An unknown argument is reported in the result, never silently dropped.
-Mutating actions return a fresh screenshot (screenshot:false to skip). If that screenshot can show the PREVIOUS state (a click that opens a sheet, a page load), pass settle_until_change:true (settle_ms = max wait, default 1500): it polls the front window + a screenshot hash until the screen differs and reports "settled: changed" or "settled: timeout". focus_window and launch VERIFY the front app (macOS): if it did not come to the front they return an error with the reason; a full-screen or Coherence VM window has no accessibility window and cannot be focused by keys. TYPE GUARD: every screenshot reports the front window ("front: \u2026"); type REFUSES when the front window changed since your last screenshot (allow_front_change:true overrides), and with expect_front:"regex" refuses unless the front window matches \u2014 use it when typing into the Windows guest, where a click can raise another guest window. Known limits: in Parallels Coherence the guest's windows are not listed by "windows" \u2014 drive them by screenshot; a click can surface a background window (pass report_front:true to see which app is in front). Use ONE persistent home for a whole session \u2014 the failsafe stop file and the audit log (stats) live there. The operator can stop you at any time (failsafe spot \u2014 see info); if an action says STOPPED or FAILSAFE, stop and report.`;
+PERMISSIONS (0.13, macOS): macOS asks the app that hosts you (iTerm2, Terminal ...) for Accessibility, Screen Recording and, per target app, Automation. When nobody is at the keyboard (NEXUS_DESKTOP_UNATTENDED=1, or no terminal) an operation whose permission is not known-granted is REFUSED before it can raise a dialog, with the exact fix (the person runs setup-permissions once); the refusal is audited. The window list (windows) is read through the Accessibility API and needs Accessibility only (no Automation). A refused list is an error whose text starts with "windows: not permitted \u2014"; a list that could not be read (Accessibility refused every app, or the listing failed) is an error too, and an app that did not answer is named in a "WINDOW LIST INCOMPLETE: app ..." line after the windows. None of these is "no windows": "(no windows \u2014 ...)" is printed only when Accessibility answered for every app, and cleanup refuses to claim nothing is left when the list is unreadable. A macOS permission dialog already on screen is reported ("a macOS permission dialog is open: \u2026") and mutating actions wait \u2014 you never click Allow. info shows unattended + host_app. focus_window {app, title} raises the window whose title contains title (iTerm2 / Terminal windows share one process). type {text, press_enter:true} sends Return as its own key event and says so. screenshot / zoom {save:true | path:"name.png"} writes the PNG under the home screenshots folder (or NEXUS_DESKTOP_SAVE_DIRS) and returns the file name (return_image:false = name only). An unknown argument is reported in the result, never silently dropped.
+Mutating actions return a fresh screenshot (screenshot:false to skip), taken after an ADAPTIVE settle (0.14): the tool polls a cheap screen hash and returns as soon as the screen has changed and held still (or did not change within ~300 ms), at most 600 ms \u2014 settle_ms:N still means wait exactly N ms; NEXUS_DESKTOP_SETTLE=fixed restores the old fixed 600 ms. If that screenshot can show the PREVIOUS state (a click that opens a sheet, a page load), pass settle_until_change:true (settle_ms = max wait, default 1500): it polls the front window + a screenshot hash until the screen differs and reports "settled: changed" or "settled: timeout". focus_window and launch VERIFY the front app (macOS): if it did not come to the front they return an error with the reason; a full-screen or Coherence VM window has no accessibility window and cannot be focused by keys. FRONT-WINDOW GUARD (rc2): every screenshot reports the front window ("front: \u2026"). type, unmodified keys (letters, Return, Tab, BackSpace, arrows), fill and set_value REFUSE, and name the front window, when it is not the one you last looked at (a screenshot, focus_window or launch records it; a brand-new process has recorded nothing, so the first call needs a screenshot, expect_front:"regex", app / window (+ focus_first:true) or allow_front_change:true). The same guard runs for those steps inside run; pass expect_front to run to check every typing step against a regex. cmd / ctrl / alt / win key combos are exempt (they reach apps and switchers on purpose). Use expect_front when typing into the Windows guest, where a click can raise another guest window.
+RUNAWAY GUARD (rc2, always on): more than 5 new windows in 60 s (12 per session), the SAME window-creating input (cmd+n, cmd+t, ctrl+n, launch, File > New) more than 3 times in 60 s, or the SAME action more than 15 times in 60 s (60 for single characters and arrow keys) is REFUSED, nothing sent, and after a window-budget trip every action is refused until {action:"ack_runaway", reason:"why it is safe to continue"} (once per 5 minutes). Never loop in repeated calls: put a loop in ONE run script (a script that would create more than 3 windows is rejected before it runs). {action:"cleanup", op:"list"|"close"} lists / closes exactly the windows this server opened, without saving. A per-user stop file (~/.nexus-cortex/DESKTOP_STOP) stops every desktop server of the user, including one started later; the refusal text names the lever that raises each limit. Known limits: in Parallels Coherence the guest's windows are not listed by "windows" \u2014 drive them by screenshot; a click can surface a background window (pass report_front:true to see which app is in front). Use ONE persistent home for a whole session \u2014 the failsafe stop file and the audit log (stats) live there. The operator can stop you at any time (failsafe spot \u2014 see info); if an action says STOPPED or FAILSAFE, stop and report.`;
 var coord = z.array(z.number()).describe("[x, y] in screenshot pixels");
 var SHAPE = {
   action: z.enum([
@@ -2911,6 +3485,7 @@ var SHAPE = {
     "grab",
     "press",
     "set_value",
+    "shot",
     "guest_ping",
     "guest_windows",
     "guest_scan",
@@ -2924,8 +3499,15 @@ var SHAPE = {
     "bus",
     "osa",
     "macshortcut",
-    "lease"
+    "lease",
+    "ack_runaway",
+    "cleanup"
   ]),
+  reason: z.string().optional().describe("ack_runaway: why continuing is safe (required, at least 8 characters; usable once per 5 minutes)"),
+  return: z.enum(["none", "full", "text", "region"]).optional().describe("run: the ONE final observation (default full = a screenshot; none = nothing; text = the front window; region = a crop, give region). A return line inside the script wins"),
+  scale: z.number().min(0.1).max(2).optional().describe("shot: image scale (0.5 = half size, a quarter of the tokens)"),
+  label: z.string().optional().describe("press / set_value: the element NAMED instead of a ref (with role, e.g. Button) \u2014 scans the front window first"),
+  role: z.string().optional().describe("press / set_value with label: the element role, e.g. Button, Edit, TextField"),
   source: z.string().optional().describe("osa: the AppleScript (default) or JXA source"),
   lang: z.enum(["applescript", "jxa"]).optional().describe("osa: script language (default applescript)"),
   input: z.string().optional().describe("macshortcut run: text passed to the shortcut as its input"),
@@ -2943,7 +3525,7 @@ var SHAPE = {
   top: z.string().optional().describe('menu list: only this top-level menu (faster), e.g. "File"'),
   include_recent: z.boolean().optional().describe("menu list: also list Open Recent / Recent Items (personal file names; slow) \u2014 default hidden"),
   path: z.union([z.array(z.string()), z.string()]).optional().describe('menu: ["File","Export","History"] or "File > Export > History"; screenshot / zoom: the file to save to (same rules as save)'),
-  op: z.enum(["set", "list", "remove", "save", "show", "delete", "validate", "start", "stop", "status", "events", "run", "verify", "note", "flush", "acquire", "release"]).optional().describe("shortcut: set|list|remove; macro: save|list|show|delete|validate; watch: start|stop|status|events; app: list|show|run|verify|note|save; bus: start|stop|status|flush"),
+  op: z.enum(["set", "list", "remove", "save", "show", "delete", "validate", "start", "stop", "status", "events", "run", "verify", "note", "flush", "acquire", "release", "close", "register"]).optional().describe("cleanup: list|close|register; shortcut: set|list|remove; macro: save|list|show|delete|validate; watch: start|stop|status|events; app: list|show|run|verify|note|save; bus: start|stop|status|flush"),
   key_file: z.string().optional().describe("bus start: path to a 0600 file holding the user's nrl_ relay key (allowed_tools must include desktop_events)"),
   url: z.string().optional().describe("bus start: relay base URL (default https://relay.spitfire-products.com)"),
   host: z.string().optional().describe("bus start: this machine's name in the SPA (default: hostname)"),
@@ -2972,7 +3554,8 @@ var SHAPE = {
   select_all_key: z.string().optional().describe("fill_field: select-all combo (default cmd+a on macOS, ctrl+a elsewhere)"),
   escape_first: z.boolean().optional().describe("fill_field: press Escape after clicking (closes a calendar/dropdown popup), then select-all"),
   commit_key: z.string().optional().describe('fill_field: key to commit after typing, e.g. "Tab" or "Return"; omit or "none" = leave the value uncommitted'),
-  expect_front: z.string().optional().describe('type: refuse unless the current front window (host app \u2014 title, and "guest: proc \u2014 title" for the Windows guest) matches this case-insensitive regex, e.g. "cmd.exe|Command Prompt"'),
+  focus_first: z.boolean().optional().describe("type / key / fill_field with app or window: focus that app / window first when it is not already in front (rc2 front-window guard)"),
+  expect_front: z.string().optional().describe('type / key / fill_field / set_value / run: refuse unless the current front window (host app \u2014 title, and "guest: proc \u2014 title" for the Windows guest) matches this case-insensitive regex, e.g. "cmd.exe|Command Prompt"'),
   allow_front_change: z.boolean().optional().describe("type: type even though the front window changed since the last screenshot (the guard refuses by default)"),
   type_via: z.enum(["keys", "paste"]).optional().describe('type: "paste" = clipboard + paste key (most reliable into VMs / remote desktops / legacy apps; clipboard restored); default keys'),
   char_delay_ms: z.number().int().min(0).max(500).optional().describe("type via keys: pause between characters (try 40\u201380 when characters drop)"),
@@ -2987,7 +3570,7 @@ var SHAPE = {
   scroll_direction: z.enum(["up", "down", "left", "right"]).optional(),
   scroll_amount: z.number().int().min(1).max(30).optional(),
   duration: z.number().min(0).max(30).optional(),
-  region: z.union([z.array(z.number()), z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), z.object({ x1: z.number(), y1: z.number(), x2: z.number(), y2: z.number() })]).optional().describe("zoom: [x1, y1, x2, y2] or {x, y, width, height} in screenshot pixels"),
+  region: z.union([z.array(z.number()), z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), z.object({ x1: z.number(), y1: z.number(), x2: z.number(), y2: z.number() })]).optional().describe("zoom / shot / run return region: [x1, y1, x2, y2] or {x, y, width, height} in screenshot pixels"),
   zoom_factor: z.number().min(1).max(4).optional(),
   app: z.string().optional().describe("launch: app to open (allow-listed); focus_window: the app (with title: the app whose window you want)"),
   window: z.string().optional().describe("focus_window: app name, window id or title (with app: the window title)"),
@@ -2997,7 +3580,7 @@ var SHAPE = {
   overwrite: z.boolean().optional().describe("screenshot / zoom with save: replace an existing file (default: refuse)"),
   return_image: z.boolean().optional().describe("screenshot / zoom with save: false = return only the file name, not the image (default true)"),
   screenshot: z.boolean().optional().describe("return a screenshot after a mutating action (default true)"),
-  settle_ms: z.number().int().min(0).max(5e3).optional().describe("ms to wait before the screenshot after an action (default 600); with settle_until_change: the MAX wait (default 1500)"),
+  settle_ms: z.number().int().min(0).max(5e3).optional().describe("wait EXACTLY this many ms before the screenshot after an action (omit for the adaptive settle, at most 600 ms); with settle_until_change: the MAX wait (default 1500)"),
   settle_until_change: z.boolean().optional().describe('after a mutating action, poll the front window + a cheap screenshot hash until it differs from before the action (or settle_ms runs out), then screenshot; the result says "settled: changed" or "settled: timeout". Use when the first screenshot after a click shows the previous state. Default off.')
 };
 var DESKTOP_PARAMS = Object.keys(SHAPE);
@@ -3042,6 +3625,7 @@ function registerDesktopTool(server, home) {
   const mode = desktopMode();
   if (!mode) return null;
   const d = createDesktop({ mode, home });
+  registerServer(d.sharedStopFile, { version: VERSION, home, script: String(process.argv[1] ?? "") });
   const reg = server.tool("desktop", DESCRIPTION, SHAPE, async (args) => d.handle(args));
   try {
     if (reg?.inputSchema?.passthrough) reg.inputSchema = reg.inputSchema.passthrough();
@@ -3060,9 +3644,6 @@ export {
   runShortcuts,
   DESKTOP_VERSION,
   readInstalledVersion,
-  mergeLight,
-  isDialogWin,
-  diffState,
   fmtEvent,
   AX_INTERACTIVE,
   GUEST_INTERACTIVE_CLASS,
@@ -3075,7 +3656,13 @@ export {
   asLiteral,
   normRegion,
   fixMojibake,
+  xwdHash,
+  X11_SLOW_APPS_DEFAULT,
+  x11TypeDelay,
   x11Backend,
+  macAxWindowRead,
+  MAC_HASH_DEFAULT_FORMAT,
+  macHashFormats,
   macBackend,
   desktopMode,
   createDesktop,
@@ -3083,4 +3670,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-BY52HTTU.js.map
+//# sourceMappingURL=chunk-2KJXHEWW.js.map

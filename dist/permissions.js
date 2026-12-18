@@ -16,6 +16,7 @@ import {
   SYSTEM_EVENTS,
   TRIGGER_AX_JXA,
   TRIGGER_SR_JXA,
+  WINDOWS_NOT_PERMITTED,
   autoReq,
   automationTargets,
   automationTargetsFromSource,
@@ -44,8 +45,9 @@ import {
   simulatedDialogRows,
   stateWord,
   triggerAutomationScript,
+  windowsRefusalText,
   writeRecord
-} from "./chunk-YBLGV5VT.js";
+} from "./chunk-7VHLKR6G.js";
 export {
   ACTION_NEEDS,
   AX,
@@ -64,6 +66,7 @@ export {
   SYSTEM_EVENTS,
   TRIGGER_AX_JXA,
   TRIGGER_SR_JXA,
+  WINDOWS_NOT_PERMITTED,
   autoReq,
   automationTargets,
   automationTargetsFromSource,
@@ -92,6 +95,7 @@ export {
   simulatedDialogRows,
   stateWord,
   triggerAutomationScript,
+  windowsRefusalText,
   writeRecord
 };
 //# sourceMappingURL=permissions.js.map

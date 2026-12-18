@@ -1,6 +1,6 @@
 {
   "name": "@nexus-cortex/desktop",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Host-computer control for AI agents: screen, mouse, keyboard, native-app accessibility perception (macOS AX, Windows-guest UI Automation), app profiles and an event feed \u2014 as one MCP tool, `desktop`. Off unless NEXUS_BROWSER_DESKTOP=virtual|real.",
   "type": "module",
   "main": "./dist/index.js",
@@ -9,11 +9,24 @@
     "./script": "./dist/desktop-script.js",
     "./package.json": "./package.json",
     "./bus-daemon": "./dist/desktop-bus-daemon.js",
-    "./permissions": "./dist/permissions.js"
+    "./permissions": "./dist/permissions.js",
+    "./program": "./dist/program.js",
+    "./settle": "./dist/settle.js",
+    "./act": "./dist/act.js",
+    "./observe": "./dist/observe.js",
+    "./backend": "./dist/backend.js",
+    "./windows": "./dist/windows.js",
+    "./windows-protocol": "./dist/windows-protocol.js"
   },
   "files": [
     "dist",
     "guest",
+    "docs",
+    "test/field-windows.mjs",
+    "test/field-windows.ps1",
+    "test/field-mac.mjs",
+    "test/field-mac-lib.mjs",
+    "test/probe-ax-windows.mjs",
     "LICENSE",
     "LICENSE-COMMERCIAL.md",
     "NOTICE",
@@ -22,7 +35,7 @@
   "scripts": {
     "build": "rm -rf dist && node build.mjs",
     "clean": "rm -rf dist",
-    "test": "node test/desktop.mjs && node test/permissions.mjs"
+    "test": "node test/desktop.mjs && node test/permissions.mjs && node test/axwindows.mjs && node test/machash.mjs && node test/fieldmac-cleanup.mjs && node test/fieldmac-runaway.mjs && node test/settle-cost.mjs"
   },
   "license": "(AGPL-3.0-only OR LicenseRef-Spitfire-Commercial)",
   "engines": {

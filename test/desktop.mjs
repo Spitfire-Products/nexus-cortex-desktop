@@ -8,6 +8,7 @@ import path from 'node:path';
 import { parseCombo, macKeyScript, xdoKey, asLiteral, createDesktop, x11Backend, fixMojibake, normRegion } from '../dist/desktop.js';
 import { hotkeyFor, hotkeyCatalog, comboToKeyEquivalent, keyEquivalentTitle, parseKeyEquivalents, parseLine, substitute, validateScript, parseMenuList, closest } from '../dist/desktop-script.js';
 
+process.env.NEXUS_DESKTOP_STOP_FILE ??= 'home';   // tests never touch the real per-user stop file (~/.nexus-cortex/DESKTOP_STOP): 'home' = the per-home file only
 let fail = 0; const ok = (c, m) => { console.log(`${c ? 'PASS' : 'FAIL'} ${m}`); if (!c) fail++; };
 const onPath = b => (process.env.PATH ?? '').split(':').some(d => { try { fs.accessSync(path.join(d, b), fs.constants.X_OK); return true; } catch { return false; } });
 
@@ -144,7 +145,9 @@ ok(!r.isError, 'deleting the stop file + restarting the agent resumes');
   const tg = { ...fake, type: async t => typed.push(t), state: async () => ({ app: front.app, window: front.window, windows: [], apps: [front.app] }) };
   const dg = createDesktop({ mode: 'real', home: fs.mkdtempSync(path.join(os.tmpdir(), 'desk-tg-')), backend: tg, maxWidth: 1280 });
   let r0 = await dg.handle({ action: 'type', text: 'a', screenshot: false });
-  ok(!r0.isError && typed.length === 1, 'type guard: no screenshot yet → types');
+  ok(r0.isError && /no front-window reference/.test(r0.content[0].text) && /Win7 - cmd/.test(r0.content[0].text) && typed.length === 0, 'type guard (rc2): no screenshot yet → REFUSED, front window named, nothing typed (was: typed)');
+  r0 = await dg.handle({ action: 'type', text: 'a', allow_front_change: true, screenshot: false });
+  ok(!r0.isError && typed.length === 1, 'type guard: allow_front_change is the explicit override in a cold process');
   r0 = await dg.handle({ action: 'screenshot' });
   ok(/front: Parallels Desktop — Win7 - cmd/.test(r0.content[0].text), `screenshot reports the front window (${r0.content[0].text})`);
   r0 = await dg.handle({ action: 'type', text: 'b', screenshot: false });
@@ -160,7 +163,9 @@ ok(!r.isError, 'deleting the stop file + restarting the agent resumes');
   ok(!r0.isError && typed.length === 4, 'expect_front: matching (case-insensitive) → types');
   front = { app: 'Parallels Desktop', window: 'Win7 - other' };
   r0 = await dg.handle({ action: 'run', script: 'type -- e' });
-  ok(!r0.isError && typed.length === 5, `type guard: a script's own type line is not blocked by the screenshot baseline (${(r0.content?.[0]?.text ?? '').slice(0, 80)})`);
+  ok(r0.isError && typed.length === 4 && /type refused/.test(r0.content[0].text), 'type guard (rc2): a script that STARTS with type is guarded like a single call (the front window changed since the screenshot)');
+  r0 = await dg.handle({ action: 'run', script: 'click 5,5\ntype -- e' });
+  ok(!r0.isError && typed.length === 5, `type guard: after the script's own click the type step is trusted (${(r0.content?.[0]?.text ?? '').slice(0, 80)})`);
   r0 = await dg.handle({ action: 'info' });
   ok(r0.content.some(c => /^@nexus-cortex\/desktop \d+\.\d+\.\d+ /.test(c.text ?? '')) && JSON.parse(r0.content[0].text).version, 'info: JSON first + a plain version line'); }
 // 0.2.7 fill_field: one call = click(n) → [Escape → select-all] → type → commit, returns a field zoom (no full screenshot by default)
@@ -192,7 +197,10 @@ ok(!r.isError, 'deleting the stop file + restarting the agent resumes');
   ok(!/secret-ish/.test(r.content[0].text) && /fill \(10 chars\)/.test(r.content[0].text), 'run log never echoes typed text');
   { const rz = await d3.handle({ action: 'run', screenshot: false, script: 'fill 1,1 -- a\nfill 2,2 -- b\nfill 3,3 -- c\nfill 4,4 -- d\nzoom 0,0,100,50' });
     const labels = rz.content.filter(c => c.type === 'text' && /^\[line /.test(c.text)).map(c => c.text);
-    ok(!rz.isError && labels.includes('[line 5: zoom]') && labels.filter(l => /fill_field/.test(l)).length === 3, `run keeps an explicit zoom after 4 fills (${labels.join(' ')})`); }
+    ok(!rz.isError && labels.includes('[line 5: zoom]') && labels.filter(l => /fill_field/.test(l)).length === 0, `0.14: run keeps an explicit zoom and returns NO automatic fill zoom (${labels.join(' ')})`);
+    process.env.NEXUS_DESKTOP_RUN_FILL_ZOOM = '1'; const rz2 = await d3.handle({ action: 'run', screenshot: false, script: 'fill 1,1 -- a\nfill 2,2 -- b\nfill 3,3 -- c\nfill 4,4 -- d\nzoom 0,0,100,50' }); delete process.env.NEXUS_DESKTOP_RUN_FILL_ZOOM;
+    const l2 = rz2.content.filter(c => c.type === 'text' && /^\[line /.test(c.text)).map(c => c.text);
+    ok(l2.includes('[line 5: zoom]') && l2.filter(l => /fill_field/.test(l)).length === 3, `0.14: NEXUS_DESKTOP_RUN_FILL_ZOOM=1 restores the automatic fill zooms (cap 3) (${l2.join(' ')})`); }
   r = await d3.handle({ action: 'run', screenshot: false, script: 'key a\nfrobnicate\nkey b' }); ok(r.isError && /line 2/.test(r.content[0].text), 'run stops at the first bad line and names it');
   r = await d3.handle({ action: 'macro', op: 'save', name: 'greet', description: 'say hi', script: 'hotkey spotlight\ntype ${msg}' }); ok(!r.isError && /saved macro greet/.test(r.content[0].text), 'macro save');
   r = await d3.handle({ action: 'macro', op: 'save', name: 'bad', script: 'click nowhere' }); ok(r.isError, 'macro save syntax-checks at save time');
@@ -252,7 +260,7 @@ ok(!r.isError, 'deleting the stop file + restarting the agent resumes');
   r = await dg.handle({ action: 'key', text: 'cmd+tab', screenshot: false }); ok(keys.at(-1) === 'cmd+tab', 'guest front: cmd+tab stays host (leave the VM)');
   r = await dg.handle({ action: 'key', text: 'cmd+space', screenshot: false }); ok(keys.at(-1) === 'cmd+space', 'guest front: cmd+space stays host');
   r = await dg.handle({ action: 'key', text: 'cmd+a', guest_keys: 'host', screenshot: false }); ok(keys.at(-1) === 'cmd+a', 'guest_keys host: no remap');
-  r = await dg.handle({ action: 'key', text: 'Return', screenshot: false }); ok(keys.at(-1) === 'Return', 'no cmd: untouched');
+  r = await dg.handle({ action: 'key', text: 'Return', allow_front_change: true, screenshot: false }); ok(keys.at(-1) === 'Return', 'no cmd: untouched');
   front = 'TextEdit'; r = await dg.handle({ action: 'key', text: 'cmd+a', screenshot: false }); ok(keys.at(-1) === 'cmd+a', 'host app front: cmd+a stays cmd+a');
   const gx = { ...fake, key: async k => keys.push(k), frontApp: async () => 'Parallels Desktop' };   // non-mac backend: never remaps
   const dx = createDesktop({ mode: 'real', home: fs.mkdtempSync(path.join(os.tmpdir(), 'desk82x-')), backend: gx, maxWidth: 1280 });

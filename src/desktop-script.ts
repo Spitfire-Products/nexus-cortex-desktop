@@ -108,11 +108,33 @@ export function parseKeyEquivalents(text: string): Record<string, string> {
 //   menu File > Export > History [@App]          shortcut App | Menu Item | cmd+opt+e
 //   launch APP    focus WINDOW    wait SECONDS    wait_window REGEX [TIMEOUT_S]    zoom X1,Y1,X2,Y2    screenshot
 //   set NAME VALUE                    macro NAME [k=v …]     (calls a saved macro; depth ≤ 5)
+// 0.14 (run is the normal way to act): sub-second waits, waits on what the tool can read without a model, ONE level of if / else, the element
+// actions, a region shot, and a chosen final observation:
+//   wait 250ms                        sub-second wait (a bare number stays SECONDS)
+//   wait_change [region=X1,Y1,X2,Y2] [timeout=MS]    wait until the screen (or the region) differs from just before the last acting step
+//   wait_until COND [timeout=MS]      poll COND (default timeout 10000 ms); fails the run at the step when it never holds
+//   if COND / else / end              one level, no loops; COND as below
+//   scan [app=…] [window=…] [role=…] [text=…] [interactive] [limit=N]    press REF | ROLE "LABEL"    set_value REF | ROLE "LABEL" -- TEXT
+//   shot [region=X1,Y1,X2,Y2] [scale=0.5]            one image of the screen (or the region), scaled
+//   return none | full | text | region X1,Y1,X2,Y2   the ONE observation the run returns (default: a full screenshot, as before)
+//   COND := front REGEX | title REGEX | window REGEX | no_window REGEX | element [ROLE] "LABEL" | enabled [ROLE] "LABEL" | changed [region=X1,Y1,X2,Y2]
+export type Region4 = [number, number, number, number];
+export type Cond =
+  | { kind: 'front' | 'title' | 'window' | 'no_window'; pattern: string }
+  | { kind: 'element' | 'enabled'; role?: string; label: string }
+  | { kind: 'changed'; region?: Region4 };
+export type ReturnMode = 'none' | 'full' | 'text' | 'region';
 export type ScriptStep =
   | { line: number; src: string; kind: 'action'; action: Record<string, unknown> }
   | { line: number; src: string; kind: 'set'; name: string; value: string }
   | { line: number; src: string; kind: 'macro'; name: string; vars: Record<string, string> }
-  | { line: number; src: string; kind: 'wait_window'; pattern: string; timeoutS: number };
+  | { line: number; src: string; kind: 'wait_window'; pattern: string; timeoutS: number }
+  | { line: number; src: string; kind: 'wait_change'; region?: Region4; timeoutMs: number }
+  | { line: number; src: string; kind: 'wait_until'; cond: Cond; timeoutMs: number }
+  | { line: number; src: string; kind: 'if'; cond: Cond }
+  | { line: number; src: string; kind: 'else' }
+  | { line: number; src: string; kind: 'end' }
+  | { line: number; src: string; kind: 'return'; mode: ReturnMode; region?: Region4 };
 
 const XY = (s: string | undefined, line: number): [number, number] => {
   const m = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/.exec(s ?? '');
@@ -127,6 +149,53 @@ export function unquote(s: string): string {
 export function substitute(s: string, vars: Record<string, string>, line: number): string {
   return s.replace(/\$\{([A-Za-z_][\w]*)\}/g, (_, n) => { if (!(n in vars)) throw new Error(`line ${line}: variable \${${n}} is not set`); return vars[n]; });
 }
+
+/** Quote-aware word split: foo "two words" k="a b" -> [foo, two words, k=a b] (a quoted value keeps its text, quotes dropped). */
+export function tokens(s: string): string[] {
+  const out: string[] = []; let cur = '', q = false, any = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === '\\' && i + 1 < s.length) { cur += s[++i]; } else if (c === '"') q = false; else cur += c; continue; }
+    if (c === '"') { q = true; any = true; continue; }
+    if (/\s/.test(c)) { if (cur || any) out.push(cur); cur = ''; any = false; continue; }
+    cur += c;
+  }
+  if (cur || any) out.push(cur);
+  return out;
+}
+const REGION = (v: string | undefined, line: number): Region4 => {
+  const n = String(v ?? '').split(',').map(Number);
+  if (n.length !== 4 || !n.every(Number.isFinite) || n[2] <= n[0] || n[3] <= n[1]) throw new Error(`line ${line}: region=X1,Y1,X2,Y2 with X2 > X1 and Y2 > Y1 (got "${v ?? ''}")`);
+  return n as Region4;
+};
+const optsOf = (words: string[]) => { const kv: Record<string, string> = {}, flags: string[] = []; for (const w of words) { const i = w.indexOf('='); if (i > 0) kv[w.slice(0, i)] = w.slice(i + 1); else flags.push(w); } return { kv, flags }; };
+/** Parse a condition (the text after `if` / `wait_until`). */
+export function parseCond(rest: string, line: number): Cond {
+  const t = rest.trim(); const sp = t.search(/\s/); const kind = (sp < 0 ? t : t.slice(0, sp)).toLowerCase(); const arg = sp < 0 ? '' : t.slice(sp + 1).trim();
+  switch (kind) {
+    case 'front': case 'title': case 'window': case 'no_window': {
+      if (!arg) throw new Error(`line ${line}: ${kind} needs a pattern (a case-insensitive regex)`);
+      return { kind, pattern: arg };
+    }
+    case 'element': case 'enabled': {
+      const w = tokens(arg); if (!w.length) throw new Error(`line ${line}: ${kind} ROLE "LABEL" (the role is optional)`);
+      const quotedAll = /^"/.test(arg);
+      if (w.length === 1) return { kind, label: w[0] };
+      if (quotedAll) return { kind, label: w.join(' ') };
+      return { kind, role: w[0], label: w.slice(1).join(' ') };
+    }
+    case 'changed': { const { kv } = optsOf(tokens(arg)); return { kind: 'changed', ...(kv.region ? { region: REGION(kv.region, line) } : {}) }; }
+  }
+  throw new Error(`line ${line}: unknown condition "${kind}" (front, title, window, no_window, element, enabled, changed)`);
+}
+const targetOf = (words: string[], line: number, what: string): { ref?: string; role?: string; label?: string } => {
+  const { kv } = optsOf(words); const rest = words.filter(w => !/^[a-z_]+=/.test(w));
+  if (kv.ref) return { ref: kv.ref };
+  if (rest.length === 1 && /^[egw]\d+$/.test(rest[0])) return { ref: rest[0] };
+  if (rest.length === 1) return { label: rest[0] };
+  if (rest.length >= 2) return { role: rest[0], label: rest.slice(1).join(' ') };
+  throw new Error(`line ${line}: ${what} needs a ref (e12) or ROLE "LABEL"`);
+};
 /** Parse ONE already-substituted line into a step (null for blank/comment). */
 export function parseLine(raw: string, line: number): ScriptStep | null {
   const src = raw.replace(/^\s+|\s+$/g, '');
@@ -189,7 +258,33 @@ export function parseLine(raw: string, line: number): ScriptStep | null {
     }
     case 'launch': return A({ action: 'launch', app: rest });
     case 'focus': { const [w, t] = rest.split(/\s*\|\s*/); return t ? A({ action: 'focus_window', app: w, title: t }) : A({ action: 'focus_window', window: rest }); }   // 0.13: `focus iTerm2 | build` = the window titled build inside iTerm2
-    case 'wait': return A({ action: 'wait', duration: Number(words[0] ?? 1) });
+    case 'wait': { const ms = /^(\d+(?:\.\d+)?)ms$/i.exec(words[0] ?? ''); return A({ action: 'wait', duration: ms ? Number(ms[1]) / 1000 : Number(words[0] ?? 1) }); }   // 0.14: `wait 250ms`; a bare number is SECONDS
+    case 'wait_change': { const { kv } = optsOf(words); const tm = kv.timeout === undefined ? 5000 : Number(kv.timeout);
+      if (!Number.isFinite(tm) || tm < 0) throw new Error(`line ${line}: wait_change timeout=MS`);
+      for (const k of Object.keys(kv)) if (k !== 'region' && k !== 'timeout') throw new Error(`line ${line}: wait_change options: region=X1,Y1,X2,Y2 timeout=MS`);
+      return { line, src, kind: 'wait_change', ...(kv.region ? { region: REGION(kv.region, line) } : {}), timeoutMs: tm }; }
+    case 'wait_until': { const tmM = /\s+timeout=(\d+)\s*$/.exec(rest); const tm = tmM ? Number(tmM[1]) : 10000;
+      return { line, src, kind: 'wait_until', cond: parseCond(tmM ? rest.slice(0, tmM.index) : rest, line), timeoutMs: tm }; }
+    case 'if': return { line, src, kind: 'if', cond: parseCond(rest, line) };
+    case 'else': if (rest) throw new Error(`line ${line}: else takes nothing after it`); return { line, src, kind: 'else' };
+    case 'end': if (rest) throw new Error(`line ${line}: end takes nothing after it`); return { line, src, kind: 'end' };
+    case 'return': { const w = tokens(rest); const mode = (w[0] ?? '').toLowerCase();
+      if (!['none', 'full', 'text', 'region'].includes(mode)) throw new Error(`line ${line}: return none | full | text | region X1,Y1,X2,Y2`);
+      if (mode === 'region') { const r = REGION(w[1], line); return { line, src, kind: 'return', mode: 'region', region: r }; }
+      return { line, src, kind: 'return', mode: mode as ReturnMode }; }
+    case 'shot': { const { kv, flags } = optsOf(words); if (flags.length) throw new Error(`line ${line}: shot options: region=X1,Y1,X2,Y2 scale=0.5`);
+      for (const k of Object.keys(kv)) if (k !== 'region' && k !== 'scale') throw new Error(`line ${line}: unknown shot option "${k}" (region=, scale=)`);
+      const sc = kv.scale === undefined ? undefined : Number(kv.scale); if (sc !== undefined && !(sc > 0 && sc <= 2)) throw new Error(`line ${line}: shot scale is a number in (0, 2]`);
+      return A({ action: 'shot', ...(kv.region ? { region: REGION(kv.region, line) } : {}), ...(sc !== undefined ? { scale: sc } : {}) }); }
+    case 'scan': { const { kv, flags } = optsOf(tokens(rest));
+      for (const k of Object.keys(kv)) if (!['app', 'window', 'role', 'text', 'limit', 'depth', 'max'].includes(k)) throw new Error(`line ${line}: unknown scan option "${k}" (app= window= role= text= limit= depth= max= interactive)`);
+      for (const f of flags) if (f !== 'interactive') throw new Error(`line ${line}: unknown scan flag "${f}" (interactive)`);
+      const filter: Record<string, unknown> = {}; if (kv.role) filter.role = kv.role; if (kv.text) filter.hasText = kv.text; if (flags.includes('interactive')) filter.interactive = true;
+      return A({ action: 'scan', ...(kv.app ? { app: kv.app } : {}), ...(kv.window ? { window: kv.window } : {}), ...(Object.keys(filter).length ? { filter } : {}),
+        ...(kv.limit ? { limit: Number(kv.limit) } : {}), ...(kv.depth ? { depth: Number(kv.depth) } : {}), ...(kv.max ? { max: Number(kv.max) } : {}) }); }
+    case 'press': return A({ action: 'press', ...targetOf(tokens(rest), line, 'press') });
+    case 'set_value': { const sep = rest.indexOf(' -- '); if (sep < 0) throw new Error(`line ${line}: set_value REF | ROLE "LABEL" -- TEXT`);
+      const t = targetOf(tokens(rest.slice(0, sep)), line, 'set_value'); return A({ action: 'set_value', ...t, text: unquote(rest.slice(sep + 4)) }); }
     case 'zoom': { const n = (words[0] ?? '').split(',').map(Number); if (n.length !== 4 || !n.every(Number.isFinite)) throw new Error(`line ${line}: zoom X1,Y1,X2,Y2`); return A({ action: 'zoom', region: n }); }
     case 'screenshot': return A({ action: 'screenshot' });
     case 'wait_window': { if (!words[0]) throw new Error(`line ${line}: wait_window needs a title pattern`); const t = Number(words.at(-1));
@@ -202,7 +297,7 @@ export function parseLine(raw: string, line: number): ScriptStep | null {
       if (argsSrc.replace(/([A-Za-z_]\w*)=("(?:[^"\\]|\\.)*"|\S+)/g, '').trim()) throw new Error(`line ${line}: macro args are k=v (quote values with spaces)`);
       return { line, src, kind: 'macro', name: words[0], vars }; }
   }
-  throw new Error(`line ${line}: unknown command "${verb}" (hotkey key type paste fill click dclick tclick rclick move drag scroll menu shortcut launch focus wait wait_window zoom screenshot set macro)`);
+  throw new Error(`line ${line}: unknown command "${verb}" (hotkey key type paste fill click dclick tclick rclick move drag scroll menu shortcut launch focus wait wait_window wait_change wait_until if else end scan press set_value shot return zoom screenshot set macro)`);
 }
 export const MACRO_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
@@ -220,6 +315,7 @@ export type ValidateOptions = {
   menuPaths?: (app: string | undefined, top: string) => string[][] | null;   // the live menu tree under one top menu (null = not available)
   apps?: string[];                                                     // the launch allow-list
   screen?: { width: number; height: number };                         // screenshot-pixel space
+  elements?: boolean;                                                  // 0.14: can this backend read the accessibility tree (scan / press / set_value / element conditions)?
 };
 export type ValidateReport = { ok: boolean; steps: number; issues: ValidateIssue[]; menusChecked: boolean };
 
@@ -252,6 +348,12 @@ export function validateScript(src: string, o: ValidateOptions): ValidateReport 
     const macro = stack.at(-1);
     const add = (line: number, level: 'error' | 'warn', msg: string, hint?: string) => issues.push({ line, ...(macro ? { macro } : {}), level, msg, ...(hint ? { hint } : {}) });
     const defined = new Set(Object.keys(vars));
+    let ifLine = 0, sawElse = false, returns = 0;                                   // 0.14: one level of if / else / end per text unit (a macro is its own unit)
+    const checkCond = (c: Cond, ln: number) => {
+      if (c.kind === 'front' || c.kind === 'title' || c.kind === 'window' || c.kind === 'no_window') { try { new RegExp(c.pattern, 'i'); } catch (e: any) { add(ln, 'error', `${c.kind} pattern is not a valid regex: ${e?.message ?? e}`); } }
+      else if (c.kind === 'element' || c.kind === 'enabled') { if (o.elements === false) add(ln, 'error', `${c.kind} conditions read the accessibility tree: macOS and Windows only`, 'on X11 use window / title conditions, or changed region=…'); }
+      else if (c.kind === 'changed' && c.region && o.screen && (c.region[2] > o.screen.width || c.region[3] > o.screen.height)) add(ln, 'warn', `region ${c.region.join(',')} reaches outside the screenshot (${o.screen.width}×${o.screen.height})`);
+    };
     text.split('\n').forEach((raw, i) => {
       const ln = i + 1;
       // variables: unknown ones are errors; parse with placeholders so the rest of the line is still checked
@@ -266,6 +368,14 @@ export function validateScript(src: string, o: ValidateOptions): ValidateReport 
       if (!st) return;
       steps++;
       if (st.kind === 'set') { defined.add(st.name); vars = { ...vars, [st.name]: st.value }; return; }
+      if (st.kind === 'if') { if (ifLine) add(ln, 'error', 'if inside if: one level only (no nesting, no loops)'); else { ifLine = ln; sawElse = false; } checkCond(st.cond, ln); return; }
+      if (st.kind === 'else') { if (!ifLine) add(ln, 'error', 'else without a matching if'); else if (sawElse) add(ln, 'error', 'a second else for the same if'); else sawElse = true; return; }
+      if (st.kind === 'end') { if (!ifLine) add(ln, 'error', 'end without a matching if'); ifLine = 0; sawElse = false; return; }
+      if (st.kind === 'wait_until') { checkCond(st.cond, ln); if (st.timeoutMs > 120_000) add(ln, 'warn', `wait_until timeout ${st.timeoutMs} ms is long`); return; }
+      if (st.kind === 'wait_change') { if (st.region && o.screen && (st.region[2] > o.screen.width || st.region[3] > o.screen.height)) add(ln, 'warn', `region ${st.region.join(',')} reaches outside the screenshot (${o.screen.width}×${o.screen.height})`);
+        if (st.timeoutMs > 120_000) add(ln, 'warn', `wait_change timeout ${st.timeoutMs} ms is long`); return; }
+      if (st.kind === 'return') { if (ifLine) add(ln, 'error', 'return inside an if block: put it at the top level'); if (st.region && o.screen && (st.region[2] > o.screen.width || st.region[3] > o.screen.height)) add(ln, 'warn', `region ${st.region.join(',')} reaches outside the screenshot (${o.screen.width}×${o.screen.height})`);
+        returns++; if (returns > 1) add(ln, 'warn', 'a second return: the LAST one wins'); return; }
       if (st.kind === 'wait_window') { try { new RegExp(st.pattern, 'i'); } catch (e: any) { add(ln, 'error', `wait_window pattern is not a valid regex: ${e?.message ?? e}`); }
         if (st.timeoutS > 300) add(ln, 'warn', `wait_window timeout ${st.timeoutS} s is long`); return; }
       if (st.kind === 'macro') {
@@ -312,6 +422,9 @@ export function validateScript(src: string, o: ValidateOptions): ValidateReport 
           }
           break;
         }
+        case 'scan': case 'press': case 'set_value':
+          if (o.elements === false) add(ln, 'error', `${a.action} lines read the accessibility tree: macOS and Windows only`, 'on X11: screenshot + keys, or a window / title wait_until');
+          break;
         case 'launch':
           if (o.apps && !o.apps.includes(a.app)) add(ln, 'error', `"${a.app}" is not in the launch allow-list`, `allowed: ${o.apps.join(', ')} (NEXUS_BROWSER_DESKTOP_APPS)`);
           break;
@@ -327,6 +440,7 @@ export function validateScript(src: string, o: ValidateOptions): ValidateReport 
           add(ln, 'warn', `coordinate ${c.join(',')} is outside the screenshot (${o.screen.width}×${o.screen.height})`);
       }
     });
+    if (ifLine) add(ifLine, 'error', 'if without a matching end');
   };
   walk(src, { ...(o.vars ?? {}) }, []);
   return { ok: !issues.some(i => i.level === 'error'), steps, issues, menusChecked };

@@ -39,7 +39,7 @@ export const reqLabel = (r: PermReq): string => (r.kind === 'automation' ? `Auto
 export const PERM_ALLOWS: Record<PermKind, string> = {
   accessibility: 'move the mouse, click and press keys on your behalf, and read the windows and menus of other apps',
   screen_recording: 'take screenshots that show the other apps\' windows (without it a screenshot is only the wallpaper and menu bar)',
-  automation: 'send AppleScript / System Events commands to ONE named app (typing text, listing windows, the accessibility tree)',
+  automation: 'send AppleScript / System Events commands to ONE named app (typing text, the System Events accessibility tree and window snapshot)',
   input_monitoring: 'listen to keystrokes in other apps (this tool does not use it)',
 };
 
@@ -49,12 +49,14 @@ export const PERM_ALLOWS: Record<PermKind, string> = {
 export const BACKEND_CALL_REQS: Record<string, (args: any[]) => PermReq[]> = {
   size: () => [],                                  // NSScreen via JXA, then system_profiler; Finder (Automation) only when already granted
   capture: () => [SR],                             // screencapture
+  hash: () => [SR],                                // 0.14: screencapture of the region to a raw file (no sips, no PNG)
+  frontSig: () => [], frontFrame: () => [], closeWindow: () => [AX], blocked: () => [], close: () => [],
   move: () => [AX], click: () => [AX], drag: () => [AX], scroll: () => [AX],   // cliclick / CGEventPost
   type: () => [AX, autoReq(SYSTEM_EVENTS)],        // System Events `keystroke` (paste: pbcopy + System Events key)
   key: () => [AX, autoReq(SYSTEM_EVENTS)],         // System Events `key code` / `keystroke`
   cursor: () => [],                                // cliclick p / CGEventGetLocation
   launch: () => [],                                // `open -a`
-  windows: () => [AX, autoReq(SYSTEM_EVENTS)],     // System Events process / window list
+  windows: () => [AX],                             // 0.14.0 rc4: the Accessibility API (AXWindows / AXTitle); System Events is only an interactive fallback
   focus: () => [AX],                               // AX first (AXFrontmost + AXRaise); the System Events form is only a fallback
   activateApp: () => [],                           // NSRunningApplication.activate; `tell application … to activate` is only a fallback
   frontApp: () => [],                              // NSWorkspace.frontmostApplication
@@ -69,11 +71,11 @@ export const BACKEND_CALL_REQS: Record<string, (args: any[]) => PermReq[]> = {
 export interface ActionNeed { actions: string[]; needs: PermReq[]; why: string }
 /** The action-level view of the same model: what `desktop {action}` needs on macOS (README prints this table). `screenshot:false` drops the soft SR. */
 export const ACTION_NEEDS: ActionNeed[] = [
-  { actions: ['screenshot', 'zoom'], needs: [SR], why: 'screencapture' },
+  { actions: ['screenshot', 'zoom', 'shot'], needs: [SR], why: 'screencapture' },
   { actions: ['left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'mouse_move', 'left_click_drag', 'scroll'], needs: [AX, { ...SR, soft: true }], why: 'cliclick / CGEventPost; the after-action screenshot needs Screen Recording (dropped, with a note, when it is missing in unattended mode)' },
   { actions: ['type', 'key', 'hotkey'], needs: [AX, autoReq(SYSTEM_EVENTS), { ...SR, soft: true }], why: 'System Events keystroke / key code' },
   { actions: ['fill_field'], needs: [AX, autoReq(SYSTEM_EVENTS), SR], why: 'click + System Events keys + the zoom that verifies the field' },
-  { actions: ['windows'], needs: [AX, autoReq(SYSTEM_EVENTS)], why: 'System Events window list' },
+  { actions: ['windows'], needs: [AX], why: 'Accessibility window list (AXWindows / AXTitle); no Automation. System Events is only an interactive fallback' },
   { actions: ['focus_window', 'launch'], needs: [AX, { ...SR, soft: true }], why: 'AX first; launch uses `open -a`' },
   { actions: ['menu'], needs: [AX], why: 'AX press on the menu item (menu {list:true} also needs System Events)' },
   { actions: ['scan', 'grab', 'press', 'set_value', 'context', 'watch'], needs: [AX, autoReq(SYSTEM_EVENTS)], why: 'System Events accessibility tree / window snapshot' },
@@ -241,6 +243,15 @@ export function refusalMessage(missing: Missing[], host: HostApp, op?: string): 
   return `${lead}: run \`${SETUP_COMMAND}\` (or \`${SETUP_COMMAND_ALT}\`) once at the keyboard. Unattended mode never shows the macOS dialog, so ${op ? `\`${op}\`` : 'this operation'} was not attempted. Missing for ${host.name}: ${what}.`;
 }
 
+/** 0.14.0 (Mac field run, unattended): a refused window listing was read as "no windows". Every refused `windows` result now STARTS with this text (and carries isError), so a script
+ *  tells "the list could not be read" from "there are no windows" without parsing the rest. (rc4: the list needs Accessibility only; it is read through the Accessibility API.) */
+export const WINDOWS_NOT_PERMITTED = 'windows: not permitted —';
+/** The text of a refused window listing. `missing` = what the policy found not granted (empty = the caller only knows the policy said no). */
+export function windowsRefusalText(missing: Missing[] = [], host?: HostApp): string {
+  const what = missing.length ? ` Missing${host ? ` for ${host.name}` : ''}: ${missing.map((m) => `${reqLabel(m.req)} (${stateWord(m.state)})`).join(', ')}.` : '';
+  return `${WINDOWS_NOT_PERMITTED} listing the windows needs Accessibility (no Automation permission is needed), and that is not granted.${what} Run \`${SETUP_COMMAND}\` (or \`${SETUP_COMMAND_ALT}\`) once at the keyboard. Unattended mode never shows the macOS dialog, so the window list was not read; this is NOT an empty list.`;
+}
+
 export interface PolicyOptions {
   active: boolean; unattended: boolean; home: string; probe?: PermProbe; host?: HostApp; now?: () => number;
   /** audit hook: called with every refusal */
@@ -258,7 +269,7 @@ export interface PermissionPolicy {
   wrap<B extends object>(b: B): B;
   forget(): void;
 }
-export class PermissionRefused extends Error { code = 'PERMISSION_REFUSED'; needs: string[]; constructor(msg: string, needs: string[]) { super(msg); this.needs = needs; } }
+export class PermissionRefused extends Error { code = 'PERMISSION_REFUSED'; needs: string[]; missing: Missing[]; constructor(msg: string, needs: string[], missing: Missing[] = []) { super(msg); this.needs = needs; this.missing = missing; } }
 
 export function createPermissionPolicy(o: PolicyOptions): PermissionPolicy {
   const host = o.host ?? detectHostApp();
@@ -294,7 +305,7 @@ export function createPermissionPolicy(o: PolicyOptions): PermissionPolicy {
       if (!miss.length) return;
       const needs = miss.map((m) => permKey(m.req));
       o.onRefuse?.({ op, needs, states: Object.fromEntries(miss.map((m) => [permKey(m.req), m.state])) });
-      throw new PermissionRefused(refusalMessage(miss, host, op), needs);
+      throw new PermissionRefused(refusalMessage(miss, host, op), needs, miss);
     },
     wrap(b) {
       if (!o.active || !o.unattended) return b;
@@ -315,9 +326,9 @@ export interface StatusRow { id: string; kind: PermKind; target?: string; state:
 export interface PermStatus { platform: string; host: HostApp; unattended: boolean; rows: StatusRow[]; probe_error?: string; recorded_host?: string }
 
 const NEEDED_FOR: Record<string, string[]> = {
-  accessibility: ['clicks, mouse moves, drags, scroll', 'type / key / hotkey', 'focus_window, menu by name', 'scan / grab / press / set_value', 'watch / context'],
+  accessibility: ['clicks, mouse moves, drags, scroll', 'type / key / hotkey', 'windows (the window list), focus_window, menu by name', 'scan / grab / press / set_value', 'watch / context'],
   screen_recording: ['screenshot, zoom, fill_field', 'the screenshot returned after every action'],
-  [`automation:${SYSTEM_EVENTS}`]: ['type / key / hotkey', 'windows, context, watch', 'scan / grab / press / set_value', 'menu {list:true}'],
+  [`automation:${SYSTEM_EVENTS}`]: ['type / key / hotkey', 'context, watch', 'scan / grab / press / set_value', 'menu {list:true}'],
 };
 
 /** Automation targets the doctor lists: System Events always, plus whatever the person added / macros and profiles name. */

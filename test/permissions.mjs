@@ -7,12 +7,14 @@ import path from 'node:path';
 import {
   BACKEND_CALL_REQS, ACTION_NEEDS, requirementsForAction, requirementsForScript, automationTargetsFromSource, canonicalAppName, detectHostApp, isUnattended, mapAutomationStatus, parseProbeOutput,
   createPermissionPolicy, PermissionRefused, parseDialogRows, describeDialogs, dialogMessage, SYSTEM_DIALOG_PROCS, resolveSavePath, saveDirs, formatStatus, collectStatus, refusalMessage,
-  PROBE_JXA, TRIGGER_AX_JXA, TRIGGER_SR_JXA, DIALOGS_JXA, readRecord, writeRecord, simulatedDialogRows, permKey, AX, SR, autoReq,
+  PROBE_JXA, TRIGGER_AX_JXA, TRIGGER_SR_JXA, DIALOGS_JXA, readRecord, writeRecord, simulatedDialogRows, permKey, AX, SR, autoReq, WINDOWS_NOT_PERMITTED, windowsRefusalText, SETUP_COMMAND,
 } from '../dist/permissions.js';
+import { runGuardsCli } from '../dist/guards-cli.js';
 import { runDoctor, runSetupPermissions, runPermissionsCli, appsNamedInHome, SETUP_CONFIRM_PHRASE } from '../dist/index.js';
 import { parseLine } from '../dist/desktop-script.js';
 import { createDesktop, macBackend, normalizeArgs, DESKTOP_PARAMS, registerDesktopTool } from '../dist/desktop.js';
 
+process.env.NEXUS_DESKTOP_STOP_FILE ??= 'home';   // tests never touch the real per-user stop file (~/.nexus-cortex/DESKTOP_STOP): 'home' = the per-home file only
 let fail = 0; const ok = (c, m) => { console.log(`${c ? 'PASS' : 'FAIL'} ${m}`); if (!c) fail++; };
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const SE = 'System Events';
@@ -130,7 +132,7 @@ const mkD = (backend, probeState, extra = {}) => createDesktop({ mode: 'virtual'
   ok(!r.isError && ev.some((e) => e[0] === 'click') && !r.content.some((c) => c.type === 'image') && /no screenshot: Screen Recording is not granted/.test(r.content[0].text), 'unattended run without Screen Recording: the steps run, the final screenshot is dropped with a note');
   r = await d.handle({ action: 'wait', duration: 0 }); ok(!r.isError && /no screenshot: Screen Recording/.test(r.content[0].text), 'unattended wait without Screen Recording: no screenshot, no error'); }
 { const { b, ev } = fakeBase(); const d = createDesktop({ mode: 'virtual', home: tmp('perm-d-'), backend: b, maxWidth: 1280, unattended: false, permissionProbe: mkProbe({ ax: 'granted', auto: { [SE]: 'not_asked' } }), hostApp });
-  const r = await d.handle({ action: 'type', text: 'x', screenshot: false }); ok(!r.isError && ev.some((e) => e[0] === 'type'), 'interactive mode: the same call goes through (macOS may show its dialog once)'); }
+  const r = await d.handle({ action: 'type', allow_front_change: true, text: 'x', screenshot: false }); ok(!r.isError && ev.some((e) => e[0] === 'type'), 'interactive mode: the same call goes through (macOS may show its dialog once)'); }
 
 // ── the dialog watchdog ──
 { ok(describeDialogs(parseDialogRows(JSON.stringify([{ proc: 'UserNotificationCenter', pid: 99, title: '', text: '"iTerm" wants access to control "System Events".  Allowing control will provide access…' }, { proc: 'Finder', title: 'x' }, { proc: 'UserNotificationCenter', pid: 99, title: '', text: '"iTerm" wants access to control "System Events".  Allowing control will provide access…' }]))).startsWith('UserNotificationCenter'), 'parseDialogRows keeps system dialog processes, drops others and duplicates');
@@ -151,22 +153,22 @@ const mkD = (backend, probeState, extra = {}) => createDesktop({ mode: 'virtual'
   const { b: b2 } = fakeBase(); let shown = false; b2.systemDialogs = async () => (shown ? [{ proc: 'UserNotificationCenter', title: '', text: 'prompt' }] : []);
   b2.type = async () => { shown = true; throw new Error('osascript -e tell application "System Events" to keystroke…: exit 1'); };
   const d2 = mkD(b2, { ax: 'granted', sr: 'granted', auto: { [SE]: 'granted' } });
-  r = await d2.handle({ action: 'type', text: 'x', screenshot: false }); ok(r.isError && /a macOS permission dialog is open/.test(r.content[0].text) && /the call failed/.test(r.content[0].text), 'an osascript failure while a dialog is up is reported as the dialog, not "exit 1"');
+  r = await d2.handle({ action: 'type', allow_front_change: true, text: 'x', screenshot: false }); ok(r.isError && /a macOS permission dialog is open/.test(r.content[0].text) && /the call failed/.test(r.content[0].text), 'an osascript failure while a dialog is up is reported as the dialog, not "exit 1"');
 }
 
 // ── #90 type + Return, unknown arguments ──
 { const { b, ev } = fakeBase(); const d = mkD(b, {}, { unattended: false, permissionProbe: undefined });
-  let r = await d.handle({ action: 'type', text: 'ls -la', press_enter: true, screenshot: false });
+  let r = await d.handle({ action: 'type', allow_front_change: true, text: 'ls -la', press_enter: true, screenshot: false });
   const names = ev.map((e) => e[0] === 'key' ? `key:${e[1]}` : e[0]); ok(JSON.stringify(names) === JSON.stringify(['type', 'key:Return']) && /Return sent as its own key event/.test(r.content[0].text), `#90 type + press_enter: type, then a separate Return key event, and the result says so (${r.content[0].text.slice(0, 110)})`);
-  ev.length = 0; r = await d.handle({ action: 'type', text: 'ls', pressEnter: true, screenshot: false });
+  ev.length = 0; r = await d.handle({ action: 'type', allow_front_change: true, text: 'ls', pressEnter: true, screenshot: false });
   ok(ev.some((e) => e[0] === 'key' && e[1] === 'Return') && r.content.some((c) => /"pressEnter" accepted as "press_enter"/.test(c.text ?? '')), '#90: pressEnter (what the field agent sent) is accepted as press_enter and the result says so');
-  ev.length = 0; r = await d.handle({ action: 'type', text: 'ls', frobnicate: 1, screenshot: false });
+  ev.length = 0; r = await d.handle({ action: 'type', allow_front_change: true, text: 'ls', frobnicate: 1, screenshot: false });
   ok(!r.isError && r.content.some((c) => /unknown argument "frobnicate" was IGNORED/.test(c.text ?? '')) && !ev.some((e) => e[0] === 'key'), 'an unknown argument is REPORTED in the result, not silently dropped');
-  ev.length = 0; r = await d.handle({ action: 'type', text: 'pwd\n', screenshot: false });
+  ev.length = 0; r = await d.handle({ action: 'type', allow_front_change: true, text: 'pwd\n', screenshot: false });
   ok(JSON.stringify(ev.map((e) => e[0] === 'type' ? `type:${e[1]}` : `key:${e[1]}`)) === JSON.stringify(['type:pwd', 'key:Return']) && /trailing newline/.test(r.content[0].text), 'macOS: a trailing newline becomes a separate Return key event');
-  ev.length = 0; r = await d.handle({ action: 'type', text: 'a\nb', screenshot: false }); ok(ev.length === 1 && ev[0][1] === 'a\nb', 'embedded newlines stay in the typed text');
+  ev.length = 0; r = await d.handle({ action: 'type', allow_front_change: true, text: 'a\nb', screenshot: false }); ok(ev.length === 1 && ev[0][1] === 'a\nb', 'embedded newlines stay in the typed text');
   const bk = { ...b, key: async () => { throw new Error('boom'); } }; const d3 = mkD(bk, {}, { unattended: false, permissionProbe: undefined });
-  r = await d3.handle({ action: 'type', text: 'x', press_enter: true, screenshot: false }); ok(r.isError && /Return key was NOT sent/.test(r.content[0].text), 'if the Return fails the result says it was NOT sent');
+  r = await d3.handle({ action: 'type', allow_front_change: true, text: 'x', press_enter: true, screenshot: false }); ok(r.isError && /Return key was NOT sent/.test(r.content[0].text), 'if the Return fails the result says it was NOT sent');
   const notes = []; const n = normalizeArgs({ action: 'focus_window', windowTitle: 'x', title: 'real', zzz: 1 }, notes); ok(n.title === 'real' && !('zzz' in n) && notes.length === 2, 'normalizeArgs: an alias never overrides the real argument; unknown ones are dropped with a note');
   ok(['title', 'press_enter', 'save', 'overwrite', 'return_image', 'path', 'app', 'window'].every((k) => DESKTOP_PARAMS.includes(k)), 'the tool schema carries title, press_enter, save, overwrite, return_image'); }
 
@@ -234,6 +236,11 @@ const mkD = (backend, probeState, extra = {}) => createDesktop({ mode: 'virtual'
   // doctor
   out.length = 0; state.sr = 'not_granted'; const dc = await runDoctor(deps(), {}); ok(dc === 1 && /NOT GRANTED +Screen Recording/.test(out.join('\n')), 'doctor exits 1 and names what is missing'); out.length = 0; state.sr = 'granted';
   ok(await runDoctor(deps(), {}) === 0, 'doctor exits 0 when everything needed is granted');
+  // rc2 (field 12-17): System Events is not a normal running app: while it is quit the silent check says "cannot tell" (-600)
+  state.se = 'unknown'; out.length = 0; ok(await runDoctor(deps(), {}) === 0 && /recorded as granted/.test(out.join('\n')), 'rc2: doctor exits 0 when the only non-granted required row is "cannot tell" and it is RECORDED as granted');
+  state.se = 'denied'; ok(await runDoctor(deps(), {}) === 1, 'rc2: a DENIED row is never overridden by the record (rc 1)');
+  state.se = 'unknown'; { const rr = readRecord(home); rr.recorded = {}; writeRecord(home, rr); }
+  ok(await runDoctor(deps(), {}) === 1, 'rc2: "cannot tell" with NO record is still rc 1'); state.se = 'granted'; await runDoctor(deps(), {});
   out.length = 0; await runDoctor(deps(), { json: true }); ok(JSON.parse(out.join('\n')).rows.length >= 4, 'doctor --json');
   out.length = 0; const dd = await runDoctor(deps({ dialogs: async () => [{ proc: 'UserNotificationCenter', title: 'T', text: 'x' }] }), { dialogs: true }); ok(dd === 0 && /system dialogs on screen: UserNotificationCenter/.test(out.join('\n')), 'doctor --dialogs lists the permission dialogs on screen');
   out.length = 0; ok(await runDoctor(deps({ platform: 'linux' }), {}) === 0 && /nothing to grant on linux/.test(out.join('\n')), 'doctor on Linux is a no-op');
@@ -253,6 +260,74 @@ const mkD = (backend, probeState, extra = {}) => createDesktop({ mode: 'virtual'
   ok(/"pressEnter" accepted as "press_enter"/.test(txt) && /unknown argument "bogus_arg" was IGNORED/.test(txt), `MCP: arguments outside the schema reach the tool and are reported (${txt.split('\n').slice(-1)[0].slice(0, 120)})`);
   const tl = await c.listTools(); const t = tl.tools.find((x) => x.name === 'desktop'); ok(!!t.inputSchema.properties.title && !!t.inputSchema.properties.press_enter && !!t.inputSchema.properties.save, 'MCP lists title, press_enter and save');
   dsk.stopWatch?.(); await c.close(); delete process.env.NEXUS_DESKTOP; }
+
+// ── 0.14.0: the window list under the permission policy (first Mac field run: a refused list was read as "0 windows") ──
+// rc4: the list is read through the Accessibility API, so what it needs is Accessibility ONLY (BACKEND_CALL_REQS.windows / the `windows` row of ACTION_NEEDS); Automation for System Events is not asked for any more
+// (test/axwindows.mjs covers the listing itself). Unattended and Accessibility not known-granted: refused BEFORE the backend is touched, with a result that is an error AND starts with WINDOWS_NOT_PERMITTED.
+{ const rows = 'TextEdit\tnx-field-check-1.txt\t10,10 600x400';
+  const mkW = () => { const { b } = fakeBase(); const n = { windows: 0 }; b.windows = async () => { n.windows++; return rows; }; return { b, n }; };
+  const probeUnk = async () => ({ accessibility: 'granted', screen_recording: 'granted', automation: { [SE]: 'unknown' }, at: Date.now() });   // "cannot tell": System Events is not running
+  ok(WINDOWS_NOT_PERMITTED === 'windows: not permitted \u2014' && windowsRefusalText().startsWith(WINDOWS_NOT_PERMITTED) && windowsRefusalText().includes(`\`${SETUP_COMMAND}\``) && /once at the keyboard/.test(windowsRefusalText()) && /NOT an empty list/.test(windowsRefusalText()),
+     'the refusal text starts with the marker and names the setup command once at the keyboard');
+  ok(ACTION_NEEDS.find((r) => r.actions.includes('windows')).needs.map(permKey).sort().join() === 'accessibility' && BACKEND_CALL_REQS.windows([]).map(permKey).sort().join() === 'accessibility', 'windows needs Accessibility ONLY (no Automation for System Events), in the action table and in the backend call table');
+  // unattended, Accessibility not granted: refused, backend never called, audited (rc4: System Events is irrelevant to the list now)
+  { const { b, n } = mkW(); const d = mkD(b, { ax: 'not_granted', sr: 'granted', auto: { [SE]: 'not_asked' } });
+    const r = await d.handle({ action: 'windows' }); const tx = r.content[0].text;
+    ok(r.isError && tx.startsWith(WINDOWS_NOT_PERMITTED) && tx.includes(`\`${SETUP_COMMAND}\``) && /Accessibility \(not granted/.test(tx) && !/Automation for System Events/.test(tx) && /iTerm2/.test(tx) && n.windows === 0, `unattended + Accessibility not granted: the list is refused with the marker, the backend's windows() is NEVER called (${tx.slice(0, 150)})`);
+    ok(!/^desktop windows failed/.test(tx) && r.content.length === 1, 'the refusal is the whole result (no "desktop windows failed" prefix, no empty listing)');
+    const row = audit(d).at(-1); ok(row.action === 'windows' && row.ok === false && row.err_class === 'permission_refused' && JSON.stringify(row.needs) === JSON.stringify(['accessibility']), 'the refused list is audited: permission_refused, needs accessibility');
+    const again = await d.handle({ action: 'windows' }); ok(again.isError && n.windows === 0, 'asking again is refused again, still no call to the backend'); }
+  // unattended, Accessibility granted, System Events NOT asked: the list is read (it used to be refused: the list does not use System Events any more)
+  { const { b, n } = mkW(); const d = mkD(b, { ax: 'granted', sr: 'granted', auto: { [SE]: 'not_asked' } });
+    const r = await d.handle({ action: 'windows' }); ok(!r.isError && r.content[0].text === rows && n.windows === 1, 'unattended + Accessibility granted + System Events not asked: the list is read'); }
+  // unattended, Accessibility "cannot tell" and NO record: refused (this is what the field check's scratch home produced)
+  const probeAxUnk = async () => ({ accessibility: 'unknown', screen_recording: 'granted', automation: { [SE]: 'granted' }, at: Date.now() });
+  { const { b, n } = mkW(); const d = createDesktop({ mode: 'virtual', home: tmp('perm-w-'), backend: b, maxWidth: 1280, unattended: true, permissionProbe: probeAxUnk, hostApp });
+    const r = await d.handle({ action: 'windows' }); ok(r.isError && r.content[0].text.startsWith(WINDOWS_NOT_PERMITTED) && /\(cannot tell\)/.test(r.content[0].text) && n.windows === 0, 'unattended + "cannot tell" for Accessibility and no record in the home: refused, and the text says "cannot tell"'); }
+  // unattended, "cannot tell" + the record doctor / setup-permissions made for this host: the list works
+  { const { b, n } = mkW(); const home = tmp('perm-w-'); writeRecord(home, { version: 1, host: hostApp.bundle_id, recorded: { [`automation:${SE}`]: { at: '2026-01-01T00:00:00.000Z', via: 'doctor' }, accessibility: { at: '2026-01-01T00:00:00.000Z', via: 'doctor' } } });
+    const d = createDesktop({ mode: 'virtual', home, backend: b, maxWidth: 1280, unattended: true, permissionProbe: probeAxUnk, hostApp });
+    const r = await d.handle({ action: 'windows' }); ok(!r.isError && r.content[0].text === rows && n.windows === 1, 'unattended + "cannot tell" for Accessibility + a recorded grant for this host: the list is read'); }
+  // unattended, everything known-granted: the list works; the result is the backend's text unchanged
+  { const { b, n } = mkW(); const d = mkD(b, { ax: 'granted', sr: 'granted', auto: { [SE]: 'granted' } });
+    const r = await d.handle({ action: 'windows' }); ok(!r.isError && r.content[0].text === rows && !r.content[0].text.startsWith(WINDOWS_NOT_PERMITTED) && n.windows === 1, 'unattended + Accessibility and System Events granted: the list is returned unchanged'); }
+  // unattended, Accessibility not granted although System Events is: refused (the list needs Accessibility)
+  { const { b, n } = mkW(); const d = mkD(b, { ax: 'not_granted', sr: 'granted', auto: { [SE]: 'granted' } });
+    const r = await d.handle({ action: 'windows' }); ok(r.isError && r.content[0].text.startsWith(WINDOWS_NOT_PERMITTED) && /Accessibility \(not granted/.test(r.content[0].text) && n.windows === 0, 'unattended + Accessibility not granted: the list is refused, naming Accessibility'); }
+  // interactive (a person at a terminal): unchanged, macOS may ask once
+  { const { b, n } = mkW(); const d = createDesktop({ mode: 'virtual', home: tmp('perm-w-'), backend: b, maxWidth: 1280, unattended: false, permissionProbe: mkProbe({ ax: 'granted', auto: { [SE]: 'not_asked' } }), hostApp });
+    const r = await d.handle({ action: 'windows' }); ok(!r.isError && r.content[0].text === rows && n.windows === 1, 'interactive mode: the list works as before (the person can answer the macOS dialog)'); }
+  // a real window-less answer is NOT mistaken for a refusal
+  { const { b } = fakeBase(); b.windows = async () => '(no windows — the Accessibility API answered for all 4 apps)'; const d = mkD(b, { ax: 'granted', sr: 'granted', auto: { [SE]: 'granted' } });
+    const r = await d.handle({ action: 'windows' }); ok(!r.isError && !r.content[0].text.startsWith(WINDOWS_NOT_PERMITTED), 'granted + an empty list is an ordinary (non-error) answer, distinct from the refusal'); }
+  // the runaway guard's own window read (before the first mutating action) is allowed with Accessibility alone: no System Events grant is needed for the baseline any more
+  { const { b, n } = mkW(); const d = mkD(b, { ax: 'granted', sr: 'granted', auto: { [SE]: 'not_asked' } });
+    const r = await d.handle({ action: 'left_click', coordinate: [10, 10], screenshot: false }); const inf = JSON.parse((await d.handle({ action: 'info' })).content[0].text);
+    ok(!r.isError && n.windows >= 1 && inf.runaway_guard.window_observation === 'ok', `the guard's window baseline is read with Accessibility alone (backend windows() calls: ${n.windows}; info: ${inf.runaway_guard.window_observation.slice(0, 70)})`); }
+  // scripts: a window condition counts in the whole-script check (the step needs Accessibility, like every other step; a script made only of window waits is the case where it is the ONLY requirement)
+  { for (const [label, script] of [['wait_until window', 'wait_until window Save timeout=500'], ['wait_until no_window', 'wait_until no_window Save timeout=500'], ['if window', 'if window Save\nwait 0.01\nend'], ['if no_window', 'if no_window Save\nwait 0.01\nend'], ['wait_window (legacy)', 'wait_window Save 1']]) {
+      const { b, ev } = fakeBase(); const d = mkD(b, { ax: 'not_granted', sr: 'granted', auto: { [SE]: 'granted' } });
+      const r = await d.handle({ action: 'run', script, screenshot: false });
+      ok(r.isError && /needs Accessibility permission/.test(r.content[0].text) && !/System Events/.test(r.content[0].text) && !ev.some((e) => e[0] === 'click'), `unattended script with \`${label}\` and no Accessibility grant: refused as a whole, naming Accessibility`); }
+    const { b, ev } = fakeBase(); const d = mkD(b, { ax: 'granted', sr: 'granted', auto: { [SE]: 'not_asked' } });
+    const r = await d.handle({ action: 'run', script: 'click 10,10\nwait_until window w timeout=500', screenshot: false }); ok(!r.isError && ev.some((e) => e[0] === 'click'), 'the same script with Accessibility granted and System Events not asked runs (the fake window list is "w")'); }
+  // the backend's own gate (macBackend used with hooks and no policy wrapper): unattended + not known = the same marker text, osascript is never reached (there is none on this machine)
+  { const refused = macBackend([], false, { mayPrompt: () => false, known: async () => false }); let err = null; try { await refused.windows(); } catch (e) { err = e; }
+    ok(err && String(err.message).startsWith(WINDOWS_NOT_PERMITTED), 'macBackend.windows() with hooks, unattended, not known: throws the marker text before any osascript');
+    const askable = macBackend([], false, { mayPrompt: () => true, known: async () => false }); err = null; try { await askable.windows(); } catch (e) { err = e; }
+    ok(err && !String(err.message).startsWith(WINDOWS_NOT_PERMITTED), 'macBackend.windows() with hooks, interactive: not gated (it tries osascript; it fails here only because this is not a Mac)');
+    const known = macBackend([], false, { mayPrompt: () => false, known: async () => true }); err = null; try { await known.windows(); } catch (e) { err = e; }
+    ok(err && !String(err.message).startsWith(WINDOWS_NOT_PERMITTED), 'macBackend.windows() with hooks, unattended but known-granted: not gated'); }
+  // the CLI verb: `nexus-desktop windows` prints the list or the refusal (it used to be no verb: the word started the stdio server, a banner and nothing else)
+  { const run = async (argv, mk) => { const out = []; const w = process.stdout.write; process.stdout.write = (c) => { out.push(String(c)); return true; }; let code; try { code = await runGuardsCli(argv, { create: mk }); } finally { process.stdout.write = w; } return { code, out: out.join('') }; };
+    const mkCreate = (probeState, unattended) => { const { b, n } = mkW(); return { n, create: (o) => createDesktop({ ...o, mode: 'virtual', home: tmp('perm-cli-'), backend: b, maxWidth: 1280, unattended, permissionProbe: mkProbe(probeState), hostApp }) }; };
+    let m = mkCreate({ ax: 'not_granted', auto: { [SE]: 'granted' } }, true); let r = await run(['windows'], m.create);
+    ok(r.code === 1 && r.out.startsWith(WINDOWS_NOT_PERMITTED) && r.out.includes(`\`${SETUP_COMMAND}\``) && m.n.windows === 0, `nexus-desktop windows, unattended, Accessibility not granted: prints the refusal (not only a banner), exit 1 (${r.out.slice(0, 80)})`);
+    m = mkCreate({ ax: 'granted', auto: { [SE]: 'not_asked' } }, true); r = await run(['windows'], m.create); ok(r.code === 0 && r.out.trim() === rows && m.n.windows === 1, 'nexus-desktop windows, unattended, Accessibility granted (System Events not asked): prints the list, exit 0');
+    m = mkCreate({ ax: 'granted', auto: { [SE]: 'not_asked' } }, false); r = await run(['windows'], m.create); ok(r.code === 0 && r.out.trim() === rows, 'nexus-desktop windows, interactive: prints the list, exit 0');
+    r = await run(['windows', '--help'], m.create); ok(r.code === 0 && /windows: not permitted/.test(r.out) && /setup-permissions/.test(r.out), 'nexus-desktop windows --help says what the refusal looks like');
+    r = await run(['doctor'], m.create); ok(r.code === null || r.code === undefined || r.out === '', 'a verb that is not the guards CLI\'s still falls through (doctor is handled elsewhere)'); }
+}
 
 // ── docs ──
 { const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8'); const desc = /const DESCRIPTION = `([\s\S]*?)`;\n/.exec(fs.readFileSync(new URL('../src/desktop.ts', import.meta.url), 'utf8'))[1];
