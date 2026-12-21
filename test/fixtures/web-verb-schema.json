@@ -1,0 +1,284 @@
+{
+ "note": "verb -> argument names of the web verb set; names only, generated once from the web tool schemas",
+ "verbs": {
+  "execute": {
+   "args": [
+    "command"
+   ],
+   "required": [
+    "command"
+   ]
+  },
+  "workspace": {
+   "args": [
+    "pageId",
+    "_forceRefresh"
+   ],
+   "required": []
+  },
+  "windowAction": {
+   "args": [
+    "action",
+    "windowId",
+    "x",
+    "y",
+    "width",
+    "height",
+    "pageId",
+    "pageName"
+   ],
+   "required": [
+    "action"
+   ],
+   "enums": {
+    "action": [
+     "tile",
+     "fitAll",
+     "resetView",
+     "close",
+     "closeAll",
+     "move",
+     "resize",
+     "focus",
+     "minimize",
+     "maximize",
+     "restore",
+     "createPage",
+     "switchPage",
+     "deletePage",
+     "renamePage"
+    ]
+   }
+  },
+  "scan": {
+   "args": [
+    "region",
+    "container",
+    "includeOffscreen",
+    "filter",
+    "limit",
+    "detail",
+    "snapshot",
+    "_trackContent"
+   ],
+   "required": [],
+   "filterKeys": [
+    "tagName",
+    "hasText",
+    "componentName",
+    "isInteractive",
+    "id",
+    "className",
+    "placeholder",
+    "name",
+    "hasAttribute"
+   ],
+   "snapshotKeys": [
+    "countOnly",
+    "accessibility",
+    "errors",
+    "forms"
+   ]
+  },
+  "snapshot": {
+   "args": [
+    "root",
+    "maxNodes",
+    "includeText",
+    "target"
+   ],
+   "required": []
+  },
+  "get_content": {
+   "args": [
+    "format",
+    "selector",
+    "maxLength",
+    "target"
+   ],
+   "required": []
+  },
+  "wait_for": {
+   "args": [
+    "selector",
+    "text",
+    "timeout",
+    "target"
+   ],
+   "required": []
+  },
+  "grab": {
+   "args": [
+    "x",
+    "y",
+    "selector",
+    "detail"
+   ],
+   "required": []
+  },
+  "click": {
+   "args": [
+    "selector",
+    "ref",
+    "text",
+    "x",
+    "y",
+    "button",
+    "clickCount",
+    "waitFor"
+   ],
+   "required": [],
+   "waitForKeys": [
+    "selectorAppear",
+    "selectorDisappear",
+    "textAppear",
+    "timeout"
+   ]
+  },
+  "type": {
+   "args": [
+    "selector",
+    "ref",
+    "x",
+    "y",
+    "text",
+    "clear",
+    "pressEnter",
+    "waitFor"
+   ],
+   "required": [
+    "text"
+   ],
+   "waitForKeys": [
+    "selectorAppear",
+    "selectorDisappear",
+    "textAppear",
+    "timeout"
+   ]
+  },
+  "paste": {
+   "args": [
+    "selector",
+    "x",
+    "y",
+    "text",
+    "pressEnter"
+   ],
+   "required": [
+    "text"
+   ]
+  },
+  "scroll": {
+   "args": [
+    "selector",
+    "ref",
+    "direction",
+    "amount",
+    "waitFor"
+   ],
+   "required": [
+    "direction"
+   ],
+   "waitForKeys": [
+    "selectorAppear",
+    "selectorDisappear",
+    "textAppear",
+    "timeout"
+   ]
+  },
+  "screenshot": {
+   "args": [
+    "selector",
+    "width",
+    "height"
+   ],
+   "required": []
+  },
+  "keypress": {
+   "args": [
+    "key",
+    "selector",
+    "ref",
+    "modifiers",
+    "waitFor"
+   ],
+   "required": [
+    "key"
+   ],
+   "waitForKeys": [
+    "selectorAppear",
+    "selectorDisappear",
+    "textAppear",
+    "timeout"
+   ]
+  },
+  "list_shortcuts": {
+   "args": [
+    "category",
+    "module",
+    "query",
+    "liveOnly"
+   ],
+   "required": []
+  },
+  "run_shortcut": {
+   "args": [
+    "id",
+    "shortcut",
+    "selector",
+    "repeat"
+   ],
+   "required": []
+  },
+  "hover": {
+   "args": [
+    "selector",
+    "ref",
+    "x",
+    "y",
+    "waitFor"
+   ],
+   "required": [],
+   "waitForKeys": [
+    "selectorAppear",
+    "selectorDisappear",
+    "textAppear",
+    "timeout"
+   ]
+  },
+  "select": {
+   "args": [
+    "selector",
+    "ref",
+    "value",
+    "waitFor"
+   ],
+   "required": [
+    "value"
+   ],
+   "waitForKeys": [
+    "selectorAppear",
+    "selectorDisappear",
+    "textAppear",
+    "timeout"
+   ]
+  },
+  "searchTools": {
+   "args": [
+    "category",
+    "query",
+    "detail"
+   ],
+   "required": []
+  },
+  "dispatch": {
+   "args": [
+    "tool",
+    "args"
+   ],
+   "required": [
+    "tool"
+   ]
+  }
+ }
+}

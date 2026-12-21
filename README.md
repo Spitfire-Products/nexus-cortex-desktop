@@ -70,6 +70,10 @@ nexus-desktop doctor --json
 nexus-desktop doctor --dialogs  # lists any macOS permission / sign-in dialog on screen right now
 ```
 
+```bash
+nexus-desktop doctor --front    # read-only: the front window as the keys-and-text rule reads it (see "Keys and text go to the window you aimed at")
+```
+
 The first line names the app held responsible (`__CFBundleIdentifier` / `TERM_PROGRAM`): run the
 check from the terminal window you will run the agent in. Under tmux, over SSH or from launchd the responsible app is a different one; the
 output says so.
@@ -172,7 +176,7 @@ What exists (0.14.0): on a Windows 10 / 11 x64 host, or inside a Windows VM, `NE
 | blocked states | the secure desktop (UAC prompt, lock screen) is detected with `OpenInputDesktop`; a locked or disconnected session by session state; input and capture refuse with the reason and the tool never tries to get past it. An **elevated** front window cannot be driven from a normal process (UIPI): detected from the process token and reported, input is not sent into the void. To drive an elevated app start the agent from an elevated shell (Windows then shows the UAC consent dialog once, at start). `UIAccess` (a signed binary in a trusted folder) would lift the UIPI limit without elevation; a PowerShell script cannot carry it and the package ships no such binary; nothing here can reach the UAC secure desktop or Ctrl+Alt+Del |
 | safety | unchanged and identical to the other backends, because they wrap the backend: lease, failsafe (default: the TOP-LEFT corner of the PRIMARY monitor; Windows has no hot corners; with `virtual` screen set `NEXUS_BROWSER_DESKTOP_FAILSAFE` yourself, the virtual desktop's corner may be unreachable), stop file in the home folder (`%USERPROFILE%\.nexus-cortex\browser`), launch allow-list (default `notepad.exe calc.exe mspaint.exe explorer.exe snippingtool.exe`), audit log, typed text by length only |
 
-Capability table (`CAPABILITY_TABLE` in `src/backend.ts`, asserted by `test/windows.mjs`; `untested` = implemented, never run on that OS; macOS `cheap_hash` is new in 0.14 and unverified on a Mac):
+Capability table (`CAPABILITY_TABLE` in `src/backend.ts`, asserted by `test/windows.mjs` (repository only); `untested` = implemented, never run on that OS; macOS `cheap_hash` is new in 0.14 and unverified on a Mac):
 
 | capability | macOS | Linux X11 | Windows |
 |---|---|---|---|
@@ -236,6 +240,259 @@ The older optional `guest/nexus-guest-uia.ps1` (a file-bridge helper for a Windo
 
 Coordinates are pixels in the screenshot the tool returned. Screenshots are scaled to `NEXUS_BROWSER_DESKTOP_MAX_WIDTH` (default 1280),
 and the tool maps clicks back to the screen, including on Retina displays.
+
+## NexusSense verbs
+
+A second tool surface, off by default. It gives an agent that already knows the **NexusSense verbs** (`workspace`, `scan`, `grab`, `click`, `type`, `paste`,
+`keypress`, `scroll`, `hover`, `screenshot`, `wait_for`, `windowAction`, `execute`, ...) the same names and the same argument names for driving the user's own
+computer: other applications' windows and controls, not a sandbox. Every verb is translated to the existing `desktop` actions and goes through the same
+wrapper (stop file and latch, fail-safe spot, launch allow-list, audit log, runaway guard, front-window guard, dialog watchdog). There is no new native input code (the one new read is the window stack, see [State-bound actions](#state-bound-actions)).
+The `desktop` tool is untouched and stays registered.
+
+Switch it on with `NEXUS_DESKTOP_VERBS=1` (also `true`, `on`), or `nexus-desktop --verbs`, or `createDesktopMCP({ verbs: true })`. Off, the server offers `desktop`
+only, exactly as before. On, it offers `desktop` plus 20 tools named like the verbs (an agent harness that prefixes tool names with the server name sees
+`nexus-desktop__scan`, so nothing clashes with a browser tool of the same name).
+
+Results are text sized for a model; only `screenshot` returns an image. Coordinates are pixels of the screenshot, as everywhere else in this package.
+
+### The address
+
+A web verb takes a CSS selector. A desktop has none. The one address form is the **ref that `scan` returns** (`e12`, row 12 of the latest scan). It is accepted as
+`ref` or as `selector`, wherever a web verb takes either. A CSS selector is refused with a one-line reason; nothing is guessed. An address is valid until the next
+scan and is kept on disk (`<home>/last-verb-scan.json`), so it survives a new server process.
+
+On macOS and Windows a row is an accessibility element (role and name). **On Linux X11 there is no element tree yet (AT-SPI is not wired), so a row is a native
+window**: `scan` lists windows, `click` on an address clicks the window's centre, `grab` reads its current title. The scan header says which level you got.
+
+```
+scan chromium — "n=0 v= e=0 y=0 h=1" — 1 native windows (no element tree on Linux X11 yet: rows are windows), 1 match — 118 ms
+e1 window "n=0 v= e=0 y=0 h=1" chromium @640,400 1279x799
+click {selector:"e1"}   ->  clicked e1 window "n=0 ..." at [640,400]
+grab  {selector:"e1"}   ->  {"ref":"e1","role":"window","name":"n=1 v= e=0 y=0 h=1","app":"chromium","focused":true,"at":[640,400],"size":[1279,799]}
+```
+
+### What each verb does on the desktop
+
+| Verb | Status | What it does here | Difference from the web verb |
+|---|---|---|---|
+| `workspace` | with difference | the screen size, the front window and every native window: id, application, title, position, size, focused (minimised where the backend knows: the Windows helper reports it, untested; X11 lists visible windows only) | windows are the OS windows of all applications, not canvas windows; `pageId` and `_forceRefresh` are accepted and ignored (said in a note) |
+| `windowAction` | with difference | `focus` by the id `workspace` shows (a number on Linux and Windows, `App::Title` on macOS) or by application name | `move`, `resize`, `minimize`, `maximize`, `restore`, `close`, `closeAll`, `tile` answer "not available on <os> yet"; page and canvas actions answer "not applicable on a desktop" |
+| `scan` | with difference | elements of the front window, or of `container` ("App" or "App/window title"); `filter` `hasText`, `tagName` (= the role), `isInteractive`; `limit` (default 20, "N more" is said); `region`; `detail`; `snapshot.countOnly` | the web-page filters (`id`, `className`, `componentName`, `placeholder`, `name`, `hasAttribute`) are refused with a reason; `container` is a window, not CSS; on X11 the rows are windows |
+| `snapshot` | with difference | the same rows as `scan`, shortest form, up to `maxNodes` (400) | `root` is a window name, not CSS |
+| `grab` | with difference | one element by address or by point (the smallest scanned element holding the point): role, name, value, state, position, size; `detail:"quick"` = name and value | a point needs a scan first (on X11 it scans windows by itself); a secure text field's value is never returned |
+| `click` | with difference | by address (`selector` / `ref`), by `text` (exact name first, then the shortest containing one, interactive ones preferred), or by `x`,`y`; `button`, `clickCount` 1-3; `waitFor.textAppear` | CSS selectors and `waitFor.selectorAppear` / `selectorDisappear` are refused; a double or triple click is the left button only |
+| `type` | with difference | clicks the address first if one is given, `clear` selects all (cmd+a / ctrl+a) first, `pressEnter` sends Return as its own key event | typing never goes into whatever has the focus: an address (clicked first, and the front window must then be its window), or the scanned window in front, or `app` (see "Keys and text go to the window you aimed at") |
+| `paste` | with difference | the text through the clipboard, one shot (`type_via:"paste"`), clipboard restored | macOS and Windows only; on Linux X11 it answers "not available on Linux X11 yet ... use type" |
+| `keypress` | with difference | `key` + `modifiers` (`["ctrl","shift","alt","meta"]` or `{ctrl:true}`) with the web key names (Enter, Tab, Escape, ArrowDown, a-z); optional address clicked first | `meta` is Command on macOS, the Windows key elsewhere |
+| `scroll` | with difference | the mouse wheel at the address, or at the centre of the front window; `amount` in pixels, 100 per wheel notch (1 to 30) | pixels are approximate (a notch is not a fixed distance) |
+| `hover` | with difference | moves the pointer to the address or point | CSS selector refused |
+| `screenshot` | with difference | the screen, or the rectangle of an address; `width` / `height` scale it; **the only verb that returns an image** | `selector` is an address |
+| `wait_for` | with difference | polls until `text` appears in the front window's element names and values or in any window title; `timeout` (default 10 s, max 60 s); no text = a plain delay | `selector` (CSS) is refused |
+| `get_content` | with difference | the front window's text (element names and values, one per line, duplicates dropped) or one element by address | plain text only (no `html`); needs the element tree, so on Linux X11 it answers "not available on Linux X11 yet" |
+| `list_shortcuts` | with difference | the package's hotkey catalogue for this platform (spotlight, save, find, ...), filtered by `query` | a flat catalogue of standard bindings, not a live registry of one application; `category`, `module`, `liveOnly` are accepted and ignored with a note |
+| `run_shortcut` | with difference | presses a catalogue id, or a combo such as `Ctrl+Shift+M`; `repeat` 1-10; an address is clicked first | ids are hotkey names |
+| `execute` | with difference | an application name: focuses a window of it if one is open, else launches it, **allow-list applies**; names can be chained with `|` (at most 5, stops at the first failure) | the web verb opens a command window; here the command is an application name |
+| `searchTools`, `dispatch` | with difference | list the verbs; call one by name (the same gates apply) | nothing to discover: every verb is already a tool |
+| `select` | **not supported** | answers "select is not available on the desktop yet: click the control, then click the option in the list (scan shows it) or type its text and press Enter" | left out of this slice |
+
+Parity with the web verb set, printed by `test/verbs-parity.mjs`: **20 verbs**, 0 accepted unchanged, **19 accepted with a difference**, **1 not supported**
+(`select`). Of the **91 web arguments**: 51 used as on the web, 27 used with a stated difference (addresses instead of selectors, the role for `tagName`,
+pixels for `amount`, ...), 12 accepted and ignored with a note in the result, 1 refused with a reason (`wait_for.selector`). Every other CSS-only value is refused
+at call time with one line. An argument the verb does not know is ignored and said in a note, as in the `desktop` tool.
+
+### Safety: the same gates, and one stricter
+
+Every verb calls `createDesktop().handle()`, the wrapper of the `desktop` tool, and nothing else (`test/verbs-gates.mjs` has a source check for that). Proved by tests,
+one per gate: the stop file (all 20 verbs refused, the backend untouched, refusals audited, the stop latched), the fail-safe spot, the launch allow-list, the audit log (every row
+names its verb, typed text by length only), the runaway repeat guard (the 16th identical click in a minute is refused), the front-window guard, the dialog watchdog.
+**Stricter than the `desktop` tool:** the read verbs (`workspace`, `scan`, `grab`, `screenshot`, ...) are refused too while the agent is stopped.
+
+Two things to know. (1) Keys and text never go into "whatever has the focus": see "Keys and text go to the window you aimed at" below. (2) The verbs take no
+screen lease: like the `desktop` tool without `as`, they do not look at it.
+
+### State-bound actions
+
+An address (`e12`) is a row of one scan. Between that scan and your click a window can move, close, or have a dialog opened over it, and the click then lands on whatever is there
+now. A verb action is therefore **bound to the scan it came from**, and checked against the screen just before it is sent. On by default inside the verb layer; plain coordinate
+actions of the `desktop` tool, and a verb given only `x` and `y`, are not changed.
+
+**`state_id`.** Every `scan` (and `snapshot`) that is remembered gets a state id such as `s7-1a2b3c4d`: a counter, kept in the memo file so it continues in a new process, and 8 hex
+characters of a hash of the identities and frames of the windows that own the rows. It is printed in the scan header (`... — 118 ms — state s7-1a2b3c4d`). Each remembered row also
+keeps the **window that owns it**: window id, process id and application where the platform says them, a hash of the window title (the memo never holds more of a title than the scan
+already shows) and its frame in screenshot pixels. The memo also counts the mutating verbs run since the scan (`acts`); the count goes into the audit row and is never a reason to
+refuse: **acting does not make a scan stale**, so several verbs may follow one scan as long as each passes its own check below (that is the speed lever).
+
+**Two ids in the audit row.** An addressed call that carries a state id records both: `state_id` is the id of the CURRENT scan, `state_id_given` is the id the caller passed with the call (absent when it passed none), for calls
+that went ahead and for refused ones alike. So a refusal row reads `state_id_given: s6-9f3a11c0`, `state_id: s7-1a2b3c4d`, and a click that acted with the current id shows the two equal. (Through the MCP stdio server the id arrives
+in the handler: `test/verbs-mcp.mjs` calls the built server with a first scan's id after a second scan and reads the refusal.)
+
+**`state_id` on a verb.** Every verb that takes an address (`get_content`, `grab`, `click`, `type`, `paste`, `scroll`, `screenshot`, `keypress`, `run_shortcut`, `hover`, `select`)
+accepts an optional `state_id`. It is an extension of the web argument set: it is declared in the input schema of each of these verbs (an optional string), and the description says what it does. If it is not the memo's (an id that never existed is not the
+current one either), the call is refused before anything is sent:
+
+```
+click: stale: e12 was given with state s6-9f3a11c0, the current scan is s7-1a2b3c4d; scan again
+```
+
+**The live check.** Before an addressed pointer action (`click`, `hover`, `scroll`, and the click that `type`, `paste`, `keypress` and `run_shortcut` make on their address first) reaches
+the operating system, after every gate listed under "Safety" (stop file, fail-safe, lease, runaway guard, front-window guard) and before the native call, the window stack is read once and
+three checks are made:
+
+| Check | Fails when | The refusal (one line, nothing is sent) |
+|---|---|---|
+| identity | the window that owned the row is no longer in the stack (same window id; where both sides know it, the same process id) | `stale: the window of e12 is gone; scan again` |
+| bounds | its frame differs from the scan's by more than 2 screenshot pixels | `stale: the window of e12 moved or was resized since the scan; scan again` |
+| topmost | the topmost visible window at the click point is another one | `covered: "Mail" is on top of e12 at 412,318; scan again or bring the window forward` |
+
+No retry, no automatic scan, no raising of the window: you decide. The refusal is audited like any other. Reading verbs (`grab`, `get_content`, `screenshot`) are not gated by the live check.
+
+**The result reports what was read.** An addressed action that goes ahead carries a trailing part `preflight: {"identity":"ok","bounds":"ok","topmost":"ok","ms":14}`. Each of the three is
+`ok` or `not_checked: <reason>`; a platform that cannot make a check says so and never reports `ok` for something it did not read (`notes` adds a caveat where one applies). The audit row of
+an addressed verb carries `state_id`, `ref`, `acts`, `preflight` (the refusal line, `ok`, or `partial: ...`) and `preflight_checks` (the three values and the milliseconds). A read that fails
+(the window list cannot be read) is `not_checked` with the reason, and the action goes ahead: this gate does not refuse for want of an answer.
+
+**The switch.** `NEXUS_DESKTOP_PREFLIGHT=off` (also `0`, `false`, `no`), or `nexus-desktop --no-preflight`, or `createDesktopMCP({ preflight: false })` (the option wins over the variable), turns the live check off: the action
+goes ahead as before and the result says `not_checked: the preflight is off`. The `state_id` comparison stays on. `info` reports `state_bound_preflight: "on" | "off"`.
+
+**System overlays above layer 0 (macOS).** Some macOS builds keep an invisible window of a system service (a window of the screenshot service at layer 24, alpha 1, the size of the whole display) above every
+point of the screen. It is not something a click can land on, and counting it as a cover would refuse every addressed click. A window above layer 0 is therefore looked through when it covers at least 95 % of a
+display (the display size comes from the same read, in the same units as the windows) and belongs neither to the frontmost application nor to the application of the window you addressed. The result names it, so the
+audit row shows it: `preflight: {"identity":"ok","bounds":"ok","topmost":"ok","ms":14,"notes":["ignored a full-screen overlay of \"Screenshot\" at layer 24"]}`. Everything else above layer 0 still covers: the Dock strip,
+menu-bar status items, floating and modal panels, popup menus, a window that fills the screen but belongs to the front application or to your own, and anything smaller than 95 % of the display. Windows below layer 0 are as before.
+Where the display size is not reported, the bounding box of the ordinary windows is the measure. Linux X11 and Windows have no layers: their behaviour is unchanged.
+
+What each platform reads (the stack is one call; it never moves the pointer):
+
+| | Linux X11 | macOS | Windows |
+|---|---|---|---|
+| the window stack | `xdotool search --onlyvisible --name . getwindowgeometry --shell %@` (the tree order is the stacking order); the process id of the owner window by `xdotool getwindowpid` | the public window-server list (`CGWindowListCopyWindowInfo`, on-screen windows, front to back) through one `osascript` call; the system's own windows, fully transparent and empty ones are left out | the helper's `windows` request (`EnumWindows`: topmost first) |
+| window identity | X window id + process id (the id alone when a window has no process id, which some programs do not set) | `CGWindowID` + process id | window handle + process id |
+| bounds | the window's geometry | the window's frame (points) | the window's visible frame (physical pixels) |
+| topmost at the point | the first window in the front-to-back order that holds the point | the same, from the window-server order | the same, from the `EnumWindows` order |
+| status | run (a private Xvfb, with and without a window manager) | **not run on a Mac**; the parsing and the checks are tested on a fake backend | **not run on Windows**; tested against the protocol fake |
+| known limits | a window with no name is not in the stack; a named window inside another is listed like a top-level one | the window list needs no Screen Recording grant but the title is only there with it, so for a scan of one of several windows of an application the frontmost one is taken when the title is unknown | only windows with a title are in the stack; a layered window with no title over the point is not seen |
+
+For an element scan (macOS, Windows) the owner is identified when the scan runs, from the same stack read: of the scanned application's windows, the one with the scanned title, else the
+frontmost. If the stack cannot be read at scan time, or the application has no window in it, the rows have no owner and the three checks say `not_checked: <why>`.
+A backend that cannot read the window stack at all (none of the three shipped ones; a custom backend passed to `createDesktop`) reports all three as `not_checked` and is not stopped by
+this gate; the front-window guard and the other gates still apply. Where the topmost window at a point can only be found through a slow call, the topmost check is reported `not_checked`
+and identity and bounds still run; a native core reads the same data in under a millisecond.
+
+**Cost.** Linux X11, measured on the 4 vCPU test machine (`test/verbs-x11.mjs`, 32 actions with the check on): the check takes a median of 14 ms (largest 21 ms); the whole `scroll` verb
+at an address takes 61 ms with it and 47 ms without (median of 32 each, interleaved). An element scan (macOS, Windows) reads the stack once more to find the owner window; a window-level scan (Linux X11) reads nothing extra. On macOS the read is one `osascript` start,
+expected at about 100 to 200 ms (not measured); on Windows it is one request to the running helper (expected tens of milliseconds, not measured). Those two figures are expectations until a
+field run records them.
+
+
+### Keys and text go to the window you aimed at
+
+`type`, `paste`, `keypress`, `run_shortcut`, and `scroll` with no address, send keys or text (or turn the wheel at the centre of the front window). A field check showed the old rule was too weak: after `workspace`
+had reported a browser in front, `type` with no address answered "typed 1 chars" and the character went to the browser tab, not to the editor window that had been scanned. Now:
+
+1. **With an address** (`ref` / `selector` from `scan`): the element is clicked first, as before, and the preflight above runs on that click. Then, **before any key is sent**, the front window is read again. If it is not
+   the window that owns the address (the same window id; on a backend with no window ids, the same application and title), nothing is sent:
+   `not_front: after the click the front window is "Browser", not the window of e12; nothing was typed` (a click can raise another window; keypress and run_shortcut say `nothing was pressed`).
+2. **With no address** (or only `x` and `y`: the click puts the pointer there, the rule is then applied to the window it left in front), the call is allowed only if one of these holds, else it is refused before
+   anything is sent:
+   - the front window right now is the window of your **most recent `scan`** (you looked at that window and it is still in front; `workspace` alone does not count); or
+   - the call names the application it expects in front with `app: "<name>"` (case-insensitive, the exact name `workspace` shows) and the front application is that one. An `app` that does not match always refuses.
+
+   ```
+   type: no_target: the front application is "Browser", not the window you scanned ("TextEdit"); pass an address (it clicks the element first), bring that window forward, or pass app: "<name>" to type into the front application on purpose
+   type: no_target: type needs an address from scan, or app: "<the application you expect in front>"
+   ```
+3. **If the front window cannot be read** (this backend has no way to, or the read fails): refused, fail closed. `no_target: the front window could not be read (<reason>); pass an address`.
+
+`NEXUS_DESKTOP_PREFLIGHT=off` does not switch this rule off, and there is no other switch. `app` is a desktop extension like `state_id`: it is declared (an optional string) in the input schema of every verb that sends keys or text, and the description of these verbs says what it does.
+The refusal is audited like the others (`err_class` `no_target` / `not_front`; the typed text is never logged, only its length). The older `desktop` tool's `type` / `key` and its
+`expect_front` / `allow_front_change` guard, and `run` scripts, are unchanged.
+
+**What the rule compares, and what an agent sees.** "The same window" means the same window id when both sides have one, and an id is only compared with an id of the same kind: the id carries its kind (`cg:` the window number of
+macOS, `x11:` the X window id, `hwnd:` the Windows window handle), read from one source per backend (macOS: the window stack, for the scan and for the front window alike; X11 and Windows: the active / foreground window for the front
+window and the window stack for the scan, both the same kind of id). When a side has no id, or the kinds differ, the application and the title decide. Two refreshes keep the rule from refusing a window that never changed:
+
+- **After a send.** When the keys or text of a call went out to the window the rule had verified, the call reads the front window once more; if it is still the same application and the same window id, the remembered title is replaced by
+  the current one. A document that retitles itself after an edit ("Untitled" to "Untitled — Edited") therefore does not stop the next key. If a different window of the application came forward (a different id), nothing is refreshed and
+  the next no-address key is refused. A backend with no window ids compares application and title, so there a document that retitles itself still needs `app` (or an address) for the next call.
+- **After `app`.** A call with `app: "<name>"` that matches and goes ahead makes that front window a window you looked at (it was your decision to type there): the next no-address key is allowed while that same window stays in front,
+  even with no scan at all; the window of your last scan stays allowed too. A scan replaces both.
+
+**`nexus-desktop doctor --front`** prints, for the current moment and without any input to the screen, what the rule would see: the backend and the kind of id each read gives; the front application and the length and an 8-hex hash of its
+window title (never the title); the front window id from the state read and from the window stack; the windows of the front application in the stack (id with its kind, layer, size, position, title length and hash, the one the rule takes marked);
+which window the rule picked and why (the application's main window, the front-most titled window, the front-most document-sized window, or the largest), and the windows it skipped ("skipped (bubble-sized)", "skipped (tiny)"); the stack context (displays, front process id); and, when a scan is remembered in the home, the look's id kind and whether the front window is the look, and by which path (ids, or application + title). Use it when a no-address call is
+refused although the same window seems to be in front, and send the output (it holds no title and no text).
+
+**Which window of an application is "the window" (rc5).** One rule, used by the scan and by the front read, so both name the same window. Field note: **a text editor shows small untitled helper windows while you type**: after one typed
+character a text editor on macOS had three ordinary windows, two untitled ones of 44x22 and 60x45 (the system's text-suggestion / input-method bubbles, present while uncommitted text exists) in front of the titled 646x418 document. The front
+read took the newest bubble, its id was not the scanned document's, and the next key was refused (`no_target: the front window of "TextEdit" is not the window you scanned`); with the character removed there was one window again and it passed. Now,
+among the front application's visible ordinary windows (layer 0), front to back: a window under 40 px in both directions is never the window (a thin strip is skipped while a bigger window exists); when any window has a title, an untitled window
+under 200 px wide or 120 px tall is skipped as bubble-sized; when none has a title (macOS withholds titles without Screen Recording), the front-most document-sized window, else the largest; and where the system names the application's main window
+by its title and exactly one window has it, that one. A titled window of any size above 40 px still counts (a small titled palette is a window you can address), and so does a big untitled one. Linux X11 and Windows have no layers and are
+not touched by the size rules. `nexus-desktop doctor --front` prints which window it picked, which clause decided, and what it skipped.
+
+**Field notes.** A text editor may change what was typed: the character `x` arrived as `X` in one check, most likely the editor's own automatic capitalisation at the start of a line. `type` sends keystrokes and cannot see what the editor
+makes of them; to put exact text in, use `set_value` (the `desktop` tool) or `paste`.
+
+### What was run, and where
+
+Linux X11 only (a private Xvfb, one Chromium window; `test/verbs-x11.mjs`). macOS and Windows have **not** been run. A row is `yes` only where the recorded run read the
+effect back from the operating system.
+
+| Verb | Linux X11 | macOS | Windows |
+|---|---|---|---|
+| `workspace` | yes (the window, its id, size, text only) | untested | untested |
+| `scan` | yes, **windows only** (no element tree) | untested | untested |
+| `grab` | yes, a window's current title | untested | untested |
+| `click` by address, by `x`,`y` | yes (the page counted the click) | untested | untested |
+| `type`, `type` with `clear` | yes (the page held the text) | untested | untested |
+| `keypress` | yes (Enter reached the page) | untested | untested |
+| `scroll`, `hover` | yes (the page scrolled, saw the pointer) | untested | untested |
+| `screenshot` | yes (one PNG, width honoured) | untested | untested |
+| `wait_for` | yes (found text in a window title; timed out with an error) | untested | untested |
+| `list_shortcuts`, `searchTools`, `dispatch` | yes | untested | untested |
+| state-bound actions: `state_id`, the live check (gone, moved, covered), `NEXUS_DESKTOP_PREFLIGHT=off` | yes (the page's own click counter proves nothing was sent on a refusal) | untested (parsing and checks on a fake backend only) | untested (against the protocol fake only) |
+| `execute` | allow-list refusal yes; launch answers ok, effect not read back | untested | untested |
+| `windowAction focus` | answers ok; the effect is not readable (no window manager on the test display) | untested | untested |
+| `run_shortcut`, `snapshot`, `click` by `text` | untested (the combo / the rows are tested on a fake backend only) | untested | untested |
+| `paste`, `get_content`, `windowAction` other actions, `select` | not available (answer with the reason) | untested | untested |
+
+Latency, median of N calls per verb on the same fixture (a 4 vCPU, 8 GiB Linux cloud VM, 2026-12-20; N = 20, except 10 for the address click and the focus, which are the same
+call every time and the runaway guard refuses the 16th identical call in a minute). Each number includes the safety gate, the audit row and the operating system call:
+
+| Verb | median ms | | Verb | median ms |
+|---|---|---|---|---|
+| `workspace` | 118 | | `hover` | 12 |
+| `scan` (windows) | 129 | | `screenshot` | 126 |
+| `grab` | 103 | | `wait_for` (text there) | 96 |
+| `click` by address | 272 | | `run_shortcut` | 158 |
+| `click` by `x`,`y` | 278 | | `windowAction focus` | 86 |
+| `type` (one key's worth) | 172 | | `list_shortcuts`, `searchTools` | 0 |
+| `keypress` | 150 | | `scroll` (1 to 20 notches) | 589 |
+
+For comparison on the same machine the `desktop` tool's own `windows` takes 37 ms, `left_click` without a screenshot 103 ms, `type` without a screenshot 44 ms. The difference is the
+verb layer's gate call, the front-window read that typing and the click's reference need (about 60 to 100 ms on X11, more on macOS where the window snapshot goes through the
+accessibility API), and, for `workspace`, the geometry reads.
+
+### Checking a Mac or a Windows machine
+
+Run the field steps in the order below. Each one that passes moves one row from `untested` to `yes` for that machine; record the machine, the OS version and the
+results, and change nothing else. `NEXUS_DESKTOP=real NEXUS_DESKTOP_VERBS=1`, a test application you can lose (TextEdit on a Mac, Notepad on Windows), and the permissions from the
+sections above (`nexus-desktop doctor` first).
+
+1. `workspace`: the application is listed with a title, a position and a size that match what you see, and exactly one window is `focused`.
+2. `scan` with `container` set to the application: rows carry addresses (`e1`...), the text area is a `TextArea` / `Edit` row, and the secure field of a login form (if you have one) shows `(hidden: secure field)`.
+3. `click` on the text area's address, then `type {text:"abc"}`, then `grab` the same address: the value reads `abc`. Repeat with `clear:true` and `pressEnter:true`.
+4. `keypress` `{key:"a", modifiers:["meta"]}` (macOS) or `["ctrl"]` (Windows): all text is selected; check with `grab`.
+5. `paste` `{text:"pasted"}`: the text arrives and the clipboard you had before is back.
+6. `scroll` on a long document and `hover` on a toolbar button (tooltip or hover state).
+7. `wait_for` a text that appears after you open a dialog yourself, and one that never appears (an error after the timeout).
+8. `windowAction` `focus` with the id from `workspace` while another application is in front: the front application changes.
+9. `execute` with the application name while it is running (it is focused, not started twice) and with a name outside the allow-list (refused).
+10. `screenshot` returns one image; `selector` of an address returns that element's rectangle.
+11. Stop file: write it (`nexus-desktop panic`), call each verb once: every one is refused and the screen does not change; then delete the file and confirm the refusal **stays** until the agent is restarted.
+12. Fail-safe: park the pointer at the fail-safe spot and call `scan`: refused.
+13. Windows only: the same on a window of an elevated application (it must be reported, not driven), and with the screen locked (`doctor` says BLOCKED).
+14. State-bound actions, one reused window (TextEdit with one document), no extra windows: (a) `scan` with `container` set to the application, note the state id, `click` a row with that `state_id` and read `preflight` (expect `ok`, `ok`, `ok` and a time in ms); (b) drag the window a few pixels and `click` the same address (expect `stale: ... moved or was resized`, nothing clicked); drag it back and `click` again (it acts); (c) move a window that is already open over the row's point and `click` (expect `covered: ... is on top of ...`), then move it away; (d) `scan` twice and `click` with the first state id (expect `stale: ... was given with state`); (e) set `NEXUS_DESKTOP_PREFLIGHT=off`, restart the server, repeat (b): the click goes through and the result says `not_checked: the preflight is off`. Record the `ms` of the check, and whether (a) shows `ok` for all three or names a reason.
 
 ## Native file pickers (open / upload panels)
 
@@ -319,7 +576,7 @@ return region 200,100,700,500
 | macOS 15.3.1 | 1312-1704 ms | 1525-1945 ms | 1699-2496 ms | 9 of 18 |
 | macOS 11.7 | 1772-2259 ms | 2062-2349 ms (one figure for adaptive; the report did not split verify off / on) | | 4 of 18 |
 
-Adaptive was slower than fixed on every action on both Macs. The cause is arithmetic, not a bug (`test/settle-cost.mjs` runs the real algorithm against a simulated clock): the settle pays the cost of one hash on every poll, plus one hash before the action (the baseline) and one after the screenshot (the verify step). On X11 a hash is about 25 ms and adaptive wins; on macOS one `screencapture -R` + md5 took 98-190 ms in the field, and the break-even is a hash of about 35 ms. With a 98 ms hash the whole adaptive wait is about 760 ms against 600; with 190 ms the screen cannot read as stable before the cap, which is the cap count above. The hashed pixels do not contain the mouse cursor (`screencapture` is called without `-C`) and the menu bar strip is skipped. Why an UNCHANGED region gave 2-4 different hashes in some runs (rc4: jpg 4 of 5, bmp 3, png 3, tiff 1; rc5: jpg 2, bmp 3, tiff 3, png 1; the macOS 11.7 Mac: 1 of 5 in every format) was answered by the rc6 pixel-diff line of the field check: on both Macs the pixels that change by themselves are one small box in the text area of the front window (macOS 15.3.1: x 4-6, y 29-41 points, at most 100 pixels; macOS 11.7: x 5-6, y 28-41, 52 pixels): **the blinking text caret** of the scratch document. That also explains why the verify step "caught missed settles" (5 on the macOS 15.3.1 Mac): the caret was in a state the settle had not seen. Still unexplained: why the count of distinct hashes reached 3-4, more than a two-state caret gives (a fading caret, anti-aliasing and window compositing are untested guesses).
+Adaptive was slower than fixed on every action on both Macs. The cause is arithmetic, not a bug (`test/settle-cost.mjs`, repository only, runs the real algorithm against a simulated clock): the settle pays the cost of one hash on every poll, plus one hash before the action (the baseline) and one after the screenshot (the verify step). On X11 a hash is about 25 ms and adaptive wins; on macOS one `screencapture -R` + md5 took 98-190 ms in the field, and the break-even is a hash of about 35 ms. With a 98 ms hash the whole adaptive wait is about 760 ms against 600; with 190 ms the screen cannot read as stable before the cap, which is the cap count above. The hashed pixels do not contain the mouse cursor (`screencapture` is called without `-C`) and the menu bar strip is skipped. Why an UNCHANGED region gave 2-4 different hashes in some runs (rc4: jpg 4 of 5, bmp 3, png 3, tiff 1; rc5: jpg 2, bmp 3, tiff 3, png 1; the macOS 11.7 Mac: 1 of 5 in every format) was answered by the rc6 pixel-diff line of the field check: on both Macs the pixels that change by themselves are one small box in the text area of the front window (macOS 15.3.1: x 4-6, y 29-41 points, at most 100 pixels; macOS 11.7: x 5-6, y 28-41, 52 pixels): **the blinking text caret** of the scratch document. That also explains why the verify step "caught missed settles" (5 on the macOS 15.3.1 Mac): the caret was in a state the settle had not seen. Still unexplained: why the count of distinct hashes reached 3-4, more than a two-state caret gives (a fading caret, anti-aliasing and window compositing are untested guesses).
 
 **Can the region skip the caret? Not safely, so there is no lever.** A caret and a character that has just been typed are the same size (about 3 x 13 points); a rule such as "ignore small changes" would also ignore a late repaint of a real character, the very thing the verify step exists to catch. Masking the caret needs its position (`AXSelectedTextRange` plus `AXBoundsForRange` of the focused element, an Apple Event per action) and a hash that can mask pixels (the hash is an md5 of the file bytes), neither of which is built. Until then the field check reports the verify re-captures as informational.
 
@@ -362,7 +619,7 @@ After a mutating action that returns a screenshot, the old behaviour was a fixed
 
 ## Speed benchmark (0.14)
 
-`node test/speed/run.mjs` (six tasks on the X11 fixture, 20 counted runs each after one warm-up; `--dist` selects the build, `--flavor old` uses the scripts that exist in 0.13.0), `node test/speed/settle-sweep.mjs` and `node test/busy-settle.mjs`. Fixture: a Chromium `--app` window on a private Xvfb 1280x800 display with a menu bar, a 4-field dialog, 20 buttons, a text area, Open / Save As dialogs and a Go button that repaints a panel 700 ms later; every task is verified from what the fixture app received, not from a screenshot. **Wall clock = the sum of the tool-call durations of the scripted agent (in-process `handle()` time; model time not included); calls = model round trips; frames = images returned; tokens = sum of ceil(w/28) x ceil(h/28) per image plus chars/4 per text part.** 0.13.0 = the published tarball, run from a scratch folder. (The benchmark raises `NEXUS_DESKTOP_MAX_REPEAT` because it repeats identical actions on purpose.)
+In the repository (these files are not in the npm package): `node test/speed/run.mjs` (six tasks on the X11 fixture, 20 counted runs each after one warm-up; `--dist` selects the build, `--flavor old` uses the scripts that exist in 0.13.0), `node test/speed/settle-sweep.mjs` and `node test/busy-settle.mjs`. Fixture: a Chromium `--app` window on a private Xvfb 1280x800 display with a menu bar, a 4-field dialog, 20 buttons, a text area, Open / Save As dialogs and a Go button that repaints a panel 700 ms later; every task is verified from what the fixture app received, not from a screenshot. **Wall clock = the sum of the tool-call durations of the scripted agent (in-process `handle()` time; model time not included); calls = model round trips; frames = images returned; tokens = sum of ceil(w/28) x ceil(h/28) per image plus chars/4 per text part.** 0.13.0 = the published tarball, run from a scratch folder. (The benchmark raises `NEXUS_DESKTOP_MAX_REPEAT` because it repeats identical actions on purpose.)
 
 | task | variant | 0.13.0 wall median / p90 ms | 0.14.0 rc2 wall median / p90 ms | calls | frames | est. tokens (0.13 -> rc2) | verified (0.13 / rc2) |
 |---|---|---|---|---|---|---|---|
@@ -387,7 +644,7 @@ Settle quality (`settle-sweep.mjs`, click + the returned screenshot, 8 runs per 
 | default (quiet 475 ms) | 829 ms | 621 ms (miss 0/8) | 729 ms (miss 0/8) | 741 ms (miss 0/8) | 831 ms (miss 0/8) | 939 ms (miss 0/8) | 922 ms (miss 0/8) | 1121 ms (miss 0/8) | 1102 ms (miss 1/8) | 1101 ms (miss 0/8) | 1123 ms (miss 4/8) | 760 ms (miss 0/8) | 882 ms (miss 0/8) | 912 ms (miss 0/8) |
 | quiet 400 ms | 728 ms | 588 ms (miss 0/8) | 602 ms (miss 0/8) | 693 ms (miss 0/8) | 799 ms (miss 0/8) | 900 ms (miss 0/8) | 947 ms (miss 0/8) | 1059 ms (miss 0/8) | 1053 ms (miss 1/8) | 724 ms (miss 8/8) | 749 ms (miss 8/8) | 738 ms (miss 0/8) | 893 ms (miss 0/8) | 900 ms (miss 0/8) |
 
-A desktop that is never globally still (`test/busy-settle.mjs`: a SECOND window elsewhere on the screen repaints every 100 ms with a new colour; actions in the first window; median ms, outcome in brackets; "rc1" = the whole-screen hash of the first 0.14.0 release candidate, `NEXUS_DESKTOP_SETTLE_ROI=0`):
+A desktop that is never globally still (`test/busy-settle.mjs`, repository only: a SECOND window elsewhere on the screen repaints every 100 ms with a new colour; actions in the first window; median ms, outcome in brackets; "rc1" = the whole-screen hash of the first 0.14.0 release candidate, `NEXUS_DESKTOP_SETTLE_ROI=0`):
 
 | mode | click a button | click the text area | type 3 characters | key Return |
 |---|---|---|---|---|
@@ -396,6 +653,18 @@ A desktop that is never globally still (`test/busy-settle.mjs`: a SECOND window 
 | adaptive, region of the front window (rc2) | 697 [stable] | 739 [stable/cap] | 712 [stable] | 717 [stable/quiet] |
 
 Reading it: against 0.13.0 the single-call loops are 29-60% faster (T5, typing, most), the batched scripts of T1 / T2 / T5 are 36% / 41% / 75% faster, T3 / T4 batched are unchanged (about 97 ms per click and the 84 ms key script are the xdotool floor), T6 single-call is 31% SLOWER (the repaint lands while the screenshot is being taken and the verify hash recaptures: the price of a correct frame) and T6 batched (`wait_change`, a 500x200 region frame: 254 tokens instead of 1361) is 30% faster. Against the first release candidate the single-call loops cost 4-8% more (one front-frame read per action for the region of interest, plus the window observation) and the batched scripts the same within 5%. In the settle sweep the default (quiet 475 ms) is 2% faster than the fixed wait on a still screen, 15-26% faster when the screen changes within 200 ms, as fast at 300-500 ms, and slower where it recaptures (600-700 ms), and it missed a final state only where the fixed wait also misses or at the 650 ms edge (1 of 8). On the busy desktop the whole-screen hash ends on the cap every time (16 of 16); the region of the front window did not except once under load. Numbers are from one shared 4-vCPU machine under load: read them as ratios, not as promises.
+
+## Which test files are in the npm package
+
+Only the field checks and the probe are in the package (under `node_modules/@nexus-cortex/desktop/test/`), because they are the ones you run on your own machine:
+
+| in the npm package | what it is |
+|---|---|
+| `test/field-mac.mjs` (+ `test/field-mac-lib.mjs`) | the Mac field check (next section) |
+| `test/field-windows.mjs` (+ `test/field-windows.ps1`) | the Windows field check (see "Field test on Windows") |
+| `test/probe-ax-windows.mjs` | the read-only probe of what the macOS Accessibility API answers (see "The window list") |
+
+Every other test file named in this README is **in the repository only** and is not in the package, so `node test/<name>` fails from an installed copy: `test/desktop.mjs`, `test/verbs-parity.mjs`, `test/verbs-gates.mjs`, `test/verbs-x11.mjs` (with `test/verbs-fake.mjs` and `test/fixtures/web-verb-schema.json`), `test/windows.mjs`, `test/settle-cost.mjs`, `test/desktop-mac-permcheck.mjs`, `test/permissions.mjs`, `test/axwindows.mjs`, `test/machash.mjs`, `test/fieldmac-cleanup.mjs`, `test/fieldmac-runaway.mjs`, `test/busy-settle.mjs` and everything under `test/speed/`. The `npm test` script of the repository runs several of them; an installed copy has no such script. Where this README names one of these files it is describing what was checked, not something you can run from the package.
 
 ## Mac field check (run this ONE script)
 
@@ -450,6 +719,7 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 
 ## Changes
 
+- **0.15.0 (verbs)** — rc5 (from the rc4 field check on a Mac; three fixes). (1) **Extension arguments reach the handler on a fresh install.** rc4 declared `state_id` and `app` only in the descriptions. A fresh install of the tarball resolves newer `@modelcontextprotocol/sdk` and `zod` versions than a workspace that has been installed for a while, and those drop a key the input schema does not declare before the handler runs: a click with an old or a made-up `state_id` acted, and `app` had no effect. Now every verb's input schema declares `state_id` (every addressed verb), `app` (every key and text verb) and `ref` (an alias of `selector` wherever the web verb has only `selector`), as optional fields; an unknown `state_id` is refused as stale. A test fixes the list of keys each handler reads next to the declared list and compares both with the handler source; `test/verbs-mcp.mjs --fresh` packs the package, installs the tarball into a temporary folder and runs the stale-state, unknown-id, schema and audit checks through the installed `nexus-desktop`. (2) **The front window is no longer a text-input bubble** (see "Which window of an application is the window"). (3) **`keypress` and the other key verbs with `app:`**: `app` was dropped before the handler (cause 1), so a matching `app` could not take effect and a non-matching one was not checked; with it declared, a matching `app` is allowed (the caller named the application on purpose, the window ids are not compared) and a non-matching one is refused, for `type`, `paste`, `keypress`, `run_shortcut` and a no-address `scroll`. rc4 (from the rc3 field check on a Mac): window ids carry their kind (`cg:`, `x11:`, `hwnd:`) and are never compared across kinds, one id source per backend for the scan and for the front window; our own successful send refreshes the remembered title of the window it went to (same application, same id); `app` makes the window typed into a window you looked at; the audit row of an addressed call records `state_id_given` next to `state_id`; `nexus-desktop doctor --front` (read-only, no titles); MCP-level test `test/verbs-mcp.mjs`. The verbs: a second, opt-in tool surface (`NEXUS_DESKTOP_VERBS=1`) with the web verb names and argument names, one address form (`e12`), text results, the same safety wrapper, read verbs refused while stopped. New internal read actions `verb_*` (not in the `desktop` tool schema), `handle(args, { strictRead, verb })`, `DeskWin.min`. Linux X11 run only; macOS and Windows untested. **State-bound actions:** every remembered scan has a `state_id`, every row remembers the window that owns it, an addressed verb may pass `state_id` (refused before any native call when the scan was replaced), and an addressed pointer action is checked just before it is sent (the window is still there, in the same place within 2 px, topmost at the point) and refused with a one-line `stale:` / `covered:` reason otherwise; the result and the audit row say what was read (`ok` or `not_checked: <reason>`); `NEXUS_DESKTOP_PREFLIGHT=off` / `createDesktopMCP({ preflight: false })` turns the live check off. New backend method `windowStack` (capability `window_stack`; Linux X11 run, macOS and Windows untested), new internal read action `verb_refuse`, `DeskWin.pid`, module `preflight`.
 - **0.14.0** — field-checked with the Mac field check on two Macs (macOS 11.7 and macOS 15.3), both 9 of 9 on rc8; the Windows backend is built and unit-tested against a protocol fake but has NOT been run on Windows. rc8: Mac field check. rc7 called `focus_window` before every input action, and the tool's runaway guard (correctly) refused the 16th identical call inside 60 s, so the settle comparison and both `run` items never typed (nothing was typed, nothing left behind). Now the check READS the front window's title first (a depth-1 Accessibility scan; reads are not counted by the guard) and calls `focus_window` only when the scratch window is not in front: once, a pause, a second read, refuse if it is still not the scratch window; at most 3 refocuses per item; each item prints `[front-window reads N, focus_window calls M]`. No guard lever is touched. A leftover window of an app the check did not start is reported with `Close them by hand.` (the "without saving" advice is only for TextEdit windows). New test `test/fieldmac-runaway.mjs` drives the shared settle loop (3 modes x 6 actions x 3 rounds) through the real `RunawayGuard`: 0 `focus_window` calls and at most 9 repeats of any identical action (limits 15 / 60) while the scratch window stays in front, exactly one refocus per loss of the front window. rc7: Mac field check, from the rc6 field run on two Macs. Snapshot compare: only the app the check started is compared by window title, every other app by window count (an iTerm2 spinner glyph in a title was reported as a difference). Cleanup: a save sheet is dismissed through its Accessibility button ("Delete" on macOS 11.7, "Don't Save" elsewhere) with cmd+Delete, the Delete key and cmd+d as fallbacks, and the quit loops (cmd+q, dismiss) for up to 8 documents, verified with pgrep (rc6 sent cmd+d, which does nothing on 11.7, and left TextEdit running with two documents). Typing: the check focuses the scratch window by title and reads the front window's title before every action that sends input, and refuses (nothing sent) when it is not the scratch file; cause found: `app: "TextEdit"` alone makes the tool's guard accept ANY TextEdit window (documented under "Front-window guard"; the tool itself is unchanged); the cold-process item also covers an Untitled window. The hash cost item is informational (fails only above 1.5x the old signature); verify-on re-captures are informational (the pixels that change by themselves are a text caret, x 4-6 y 29-41 points on both Macs; no safe general mask, no lever). New tests in `test/fieldmac-cleanup.mjs`. rc6: the Mac field check's final "left behind" verification compares the whole desktop with a snapshot taken before anything was opened (window list of all apps + TextEdit processes), closes the extra TextEdit windows the app made, quits TextEdit when the check started it and verifies the process is gone, and prints "Left behind: nothing" only when the two snapshots are equal (otherwise the exact remainder, a FAIL row and exit 1); the settle comparison no longer fails a correct tool for adaptive not being faster, it reports the table and marks adaptive "opt-in, not faster on macOS in field data" (the macOS default stays fixed) and fails only for correctness; a BMP pixel-diff diagnostic shows where an unchanged region changes by itself; the batched `run` script is named as the speed lever. New tests `test/fieldmac-cleanup.mjs`, `test/settle-cost.mjs`. Version string stays 0.14.0 (the release candidates are named in this file only). rc5: the macOS settle hash asks `screencapture` for a TIFF of the small region first (it was a JPEG), and a refused format falls back in the order tiff, bmp, png, jpg (it was jpg, bmp, tiff). Reason, measured in the real Mac run of rc4 (macOS 15.3.1, `node test/field-mac.mjs`, 5 captures of an unchanged region per format; median cost, and how many different hashes appeared): tiff 98 ms, 1 distinct in 5 (stable); png 100 ms, 3; bmp 120 ms, 3; jpg 123 ms, 4; the old 64x40 PNG signature 117 ms. The adaptive settle compares the hashes of consecutive captures; with a hash that changes on an unchanged screen it never sees "stable" and ends on its 600 ms cap (9 of 18 actions in that run). `NEXUS_DESKTOP_MAC_HASH_FORMAT` still picks the format tried first. The settle default is NOT changed: macOS stays on `fixed` until a field run with this change shows that the adaptive settle stops before its cap. Linux and Windows are untouched. New test `test/machash.mjs`. rc4: the window list is read through the Accessibility API and needs Accessibility only (it used to come from System Events, which returned an empty list while windows were open on macOS 15.3.1). A list is never quietly empty: "(no windows — …)" only when every app answered; otherwise an error naming the AX error code and the app, or `WINDOW LIST INCOMPLETE` lines for the apps that did not answer. `cleanup`, the window-creation budget, the `wait_until no_window` / `if no_window` conditions, `context` and `watch` no longer read a list that could not be read as "nothing is open". The Mac field check ends with "Left behind: nothing" only when the final list was readable (otherwise `COULD NOT VERIFY ...`, exit 5), and `test/probe-ax-windows.mjs` shows what Accessibility answers per app. The Accessibility helpers behind `focus_window`, closing a window by title, activating an app and menu by name now use the forms that were verified on macOS 15.3.1 (attribute names through `$('…')`, the value cast with `ObjC.castRefToObject`, `Number(activationPolicy)`); they had not been run on a Mac before. rc2 fixes after the first Mac field run: settle default is per platform (fixed on macOS and Windows, adaptive on Linux) and hashes the front window's region, with at most one re-capture and none after a cap; the macOS hash captures a small region; the front-window guard also covers cold processes, `key`, `fill`, `set_value` and `run` steps; `doctor` exits 0 when a required row is "cannot tell" but recorded as granted; runaway protection (window budget, create / repeat guards, `ack_runaway`, one per-user stop file, `nexus-desktop panic`, cleanup ledger and `nexus-desktop cleanup`); `test/field-mac.mjs` replaces the Mac check list. Earlier in 0.14.0: `run` is the normal way to act: `wait_change`, `wait_until`, one level of `if` / `else` / `end`, `scan` / `press` / `set_value`, `shot region= scale=`, `wait 250ms`, `return none|full|text|region`; the script is checked as a whole before the first step; per-step status and duration, one final observation, a crop around a failing step. Adaptive settle replaces the fixed 600 ms (lever `NEXUS_DESKTOP_SETTLE=fixed`); `settle_until_change` uses a cheap hash instead of about 37 process spawns. Cheap capture for hashing (X11 `xwd`, macOS raw `screencapture`, Windows raw buffer); X11 typing 2 ms per character (VM / Wine windows 12). New typed modules `observe`, `act`, `program`, `settle`, `backend` (state / input / step-program types shaped for a later SpacetimeDB module: `docs/desktop-world.md`). **Windows backend: built, unit-tested against a protocol fake, NOT yet run on Windows**, with a field test kit (`test/field-windows.mjs`). Speed benchmark in `test/speed/`. Window list while unattended: the window list is refused with the setup-permissions message instead of asking System Events while unattended (the result is an error whose text starts with `windows: not permitted —`, so a script can tell "cannot list the windows" from "no windows"; a `run` script that waits on or tests `window` / `no_window` is now checked as a whole before its first step, like the other steps); new verb `nexus-desktop windows` prints the list or that refusal (exit 1); `test/field-mac.mjs` reads the list once before it opens anything and stops with "NOT STARTED" (exit 4) when it is refused, never reads a refused list as "0 windows", and copies the permission record that `doctor` / `setup-permissions` made in your own home into its scratch home (a "cannot tell" for System Events counts as granted only through that record).
 - **Unreleased (next minor)** — macOS permission model: `doctor`, one-time `setup-permissions`, unattended mode that refuses before any dialog,
   a dialog watchdog, AX-first focus / menu / front-app / activation, no Finder or System Events call just to read the screen size or the front
@@ -487,6 +757,8 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 | `NEXUS_BROWSER_DESKTOP_DISPLAY` | `:99` | The X display for `virtual` mode |
 | `NEXUS_BROWSER_DESKTOP_PROFILES` | built in | Folder of per-app profiles (verified shortcuts and menus) |
 | `NEXUS_BROWSER_HOME` | `~/.nexus-cortex/browser` | Where the stop file, audit log and macros live |
+| `NEXUS_DESKTOP_VERBS` | off | `1` / `true` / `on` also offers the NexusSense verbs (`nexus-desktop --verbs` does the same), see [NexusSense verbs](#nexussense-verbs) |
+| `NEXUS_DESKTOP_PREFLIGHT` | on | `off` / `0` / `false` / `no` turns off the live check before an addressed verb action (window still there, same place, on top at the point), see [State-bound actions](#state-bound-actions); `nexus-desktop --no-preflight` does the same; `createDesktopMCP({ preflight })` does the same and wins; the `state_id` comparison stays on |
 | `NEXUS_DESKTOP_UNATTENDED` | no terminal attached | `1` = nobody can answer a macOS dialog: refuse instead of attempting; `0` = a person is watching |
 | `NEXUS_DESKTOP_ALLOW_SHORTCUT_RUN` | off | `1` lets unattended mode run a Shortcut (`macshortcut run`) |
 | `NEXUS_DESKTOP_SAVE_DIRS` | none | Extra folders (`:`-separated) a screenshot may be saved to, besides `<home>/screenshots` |

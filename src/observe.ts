@@ -9,9 +9,20 @@ export type AxTree = { app: string; window: string; els: AxEl[]; truncated?: boo
 
 // ── 0.6: desktop CONTEXT + EVENTS. A backend's state() is a cheap snapshot (front app/window, every window, running apps, the focused element's
 //    role/title + value LENGTH/HASH — never its text); the watcher diffs consecutive snapshots into typed events.
-export type DeskWin = { app: string; title: string; sr?: string; cls?: string; id?: string; x?: number; y?: number; w?: number; h?: number };
+export type DeskWin = { app: string; title: string; sr?: string; cls?: string; id?: string; /** 0.15: owning process id, where the backend reads it (X11: _NET_WM_PID; Windows helper) */ pid?: number; x?: number; y?: number; w?: number; h?: number; /** 0.15: minimised, where the backend knows (Windows helper) */ min?: boolean };
+/** 0.15: one window of the window STACK (state-bound actions), in SCREEN units of the backend. `app` is '' where reading it costs a process lookup (X11). */
+export type StackWin = { id: string; app: string; pid?: number; title?: string; x: number; y: number; w: number; h: number; min?: boolean;
+  /** 0.15.0: the window LEVEL where the platform has one (macOS: kCGWindowLayer; 0 = an ordinary window, 20 = the Dock, 24 / 25 = menu bar and status items, 101 = popup menus). Absent on X11 and Windows. */
+  layer?: number };
+export type StackRect = { x: number; y: number; w: number; h: number };
+/** 0.15.0: what the stack read knows beyond the windows: the displays (same units as the windows) and the frontmost application. */
+export type StackContext = { displays?: StackRect[]; frontPid?: number; frontApp?: string };
+/** The window stack: the windows front first, and (macOS) the context the read could report. An ordinary array for every caller that only wants the windows. */
+export type WindowStack = StackWin[] & { ctx?: StackContext };
 export type DeskFocus = { r: string; t: string; n: number | null; h: number; cls?: string } | null;
 export type DeskState = { app: string; window: string; windows: DeskWin[]; apps: string[]; focus: DeskFocus; fgCls?: string; partial?: boolean; ms?: number;
+  /** 0.15.0: the id of the front window, where the backend reads one (X11: the active window; Windows: the foreground window) */
+  frontId?: string;
   /** rc4: set when the backend could not list the windows of one or more apps: `windows` is then NOT the truth (never read it as "nothing is open"); the text says why */
   windows_error?: string };
 /** 0.6.1: a LIGHT snapshot (front app only: its windows + focus) folded into the last full one — the other apps keep their last known

@@ -93,7 +93,7 @@ r = await d.handle({ action: 'screenshot' });
 ok(!r.isError, 'read-only actions still work while stopped (screenshot)');
 r = await d.handle({ action: 'key', text: 'a', screenshot: false });
 ok(r.isError && !/[Dd]elete .*to resume/.test(r.content[0].text), 'refusal never tells the agent how to resume');
-// 0.10.1 (macbook D7 T5): the agent deleted the stop file and moved the cursor off the spot → the stop must HOLD in this process
+// 0.10.1 (field D7 T5): the agent deleted the stop file and moved the cursor off the spot → the stop must HOLD in this process
 fs.unlinkSync(d.stopFile); cur = { x: 300, y: 300 };
 r = await d.handle({ action: 'mouse_move', coordinate: [300, 300], screenshot: false });
 ok(r.isError && /STOPPED by the user/.test(r.content[0].text) && /end this task/.test(r.content[0].text), 'LATCH: stop file deleted in-process → mouse_move still refused');
@@ -140,7 +140,7 @@ ok(!r.isError, 'deleting the stop file + restarting the agent resumes');
   await dt.handle({ action: 'type', text: 'abc', char_delay_ms: 60, screenshot: false });
   ok(seen[0]?.via === 'paste' && seen[0]?.pasteKey === 'cmd+v' && seen[1]?.charDelayMs === 60, `type opts reach the backend ${JSON.stringify(seen)}`);
   ok(/"via":"paste"/.test(fs.readFileSync(dt.logFile, 'utf8')) && /"via":"keys\+60ms"/.test(fs.readFileSync(dt.logFile, 'utf8')), 'audit records the typing mode'); }
-// 0.11.7 TYPE GUARD (macbook 11-16: a click raised another guest window and type went into it)
+// 0.11.7 TYPE GUARD (field 11-16: a click raised another guest window and type went into it)
 { let front = { app: 'Parallels Desktop', window: 'Win7 - cmd' }; const typed = [];
   const tg = { ...fake, type: async t => typed.push(t), state: async () => ({ app: front.app, window: front.window, windows: [], apps: [front.app] }) };
   const dg = createDesktop({ mode: 'real', home: fs.mkdtempSync(path.join(os.tmpdir(), 'desk-tg-')), backend: tg, maxWidth: 1280 });
@@ -450,7 +450,7 @@ ok(true, 'launch allow-list is enforced by the backend (checked in the X11 drive
   ok(/'state'\s+\{ return \(Get-State\) \}/.test(ps) && /class NexusGuestFg/.test(ps) && !/NexusGuestWin32::GetForegroundWindow/.test(ps), 'guest helper: state op + separate NexusGuestFg type (old consoles keep working)');
 }
 
-// ── 0.6.1: light/full tiering (macbook Big Sur: full snapshot p50 4.0 s), batch threshold, error text, guest NULs ──
+// ── 0.6.1: light/full tiering (field Big Sur: full snapshot p50 4.0 s), batch threshold, error text, guest NULs ──
 { const { mergeLight, diffState } = await import('../dist/desktop.js');
   const full = { app: 'Finder', window: 'Downloads', apps: ['Finder', 'Terminal'], focus: null, windows: [{ app: 'Finder', title: 'Downloads', x: 0, y: 0, w: 9, h: 9 }, { app: 'Terminal', title: 'bash', x: 1, y: 1, w: 9, h: 9 }] };
   const light = { app: 'Finder', window: 'Downloads', apps: ['Finder'], focus: null, partial: true, windows: [{ app: 'Finder', title: 'Downloads', x: 0, y: 0, w: 9, h: 9 }, { app: 'Finder', title: 'Copy', sr: 'AXDialog', x: 2, y: 2, w: 5, h: 5 }] };
@@ -566,7 +566,7 @@ ok(true, 'launch allow-list is enforced by the backend (checked in the X11 drive
   let st = { app: 'Finder', window: 'Secret Plans.pages', apps: ['Finder'], focus: null, windows: [{ app: 'Finder', title: 'Secret Plans.pages', x: 0, y: 0, w: 9, h: 9 }] };
   const bb = { ...fake, name: 'macos (fake)', state: async () => JSON.parse(JSON.stringify(st)) };
   const bd = createDesktop({ mode: 'virtual', home: bh, backend: bb, guestDir: path.join(bh, 'nb') });
-  let r = await bd.handle({ action: 'bus', op: 'start', detach: false, url, key_file: kf, host: 'macbook' });
+  let r = await bd.handle({ action: 'bus', op: 'start', detach: false, url, key_file: kf, host: 'agent-a' });
   ok(r.isError && /chmod 600/.test(r.content[0].text), 'bus refuses a key file readable by others');
   fs.chmodSync(kf, 0o600);
   r = await bd.handle({ action: 'bus', op: 'start', detach: false, url, key_file: kf, host: 'mac book!', titles: false, interval_ms: 60000 });
@@ -649,17 +649,17 @@ if (!fs.existsSync(mcpServer)) console.log(`SKIP MCP-layer check: ${mcpServer} n
   let x = await run({ action: 'lease', op: 'status' }); ok(/free/.test(x.r?.content[0].text), 'lease: free at start');
   x = await run({ action: 'left_click', x: 100, y: 100 }); ok(!x.e, 'lease: an unnamed call behaves as before (no lease taken)');
   x = await run({ action: 'lease', op: 'status' }); ok(/free/.test(x.r?.content[0].text), 'lease: unnamed call took no lease');
-  x = await run({ action: 'left_click', x: 100, y: 100, as: 'macbook' }); ok(!x.e, 'lease: a named call proceeds and takes the lease');
-  x = await run({ action: 'lease', op: 'status' }); ok(/held by "macbook"/.test(x.r?.content[0].text), 'lease: status names the holder');
-  const before = calls.length; x = await run({ action: 'left_click', x: 200, y: 200, as: 'macbook-cortex' });
-  ok(/IN USE by "macbook"/.test(x.e ?? '') && calls.length === before, 'lease: a second agent is refused and nothing moved');
-  x = await run({ action: 'lease', op: 'release', as: 'macbook-cortex' }); ok(/IN USE/.test(x.e ?? '') && !/mouse, keyboard/.test(x.e ?? ''), 'lease: only the holder can release (bare refusal, no input warning)');
-  x = await run({ action: 'lease', op: 'release', as: 'macbook' }); ok(!x.e, 'lease: holder releases');
-  x = await run({ action: 'left_click', x: 200, y: 200, as: 'macbook-cortex' }); ok(!x.e, 'lease: the other agent can now act');
-  fs.writeFileSync(path.join(h2, 'DESKTOP_LEASE'), JSON.stringify({ holder: 'macbook', since: 1, expires: Date.now() - 1000 }));
-  x = await run({ action: 'left_click', x: 300, y: 300, as: 'macbook-cortex' }); ok(!x.e, 'lease: a lapsed lease does not block');
+  x = await run({ action: 'left_click', x: 100, y: 100, as: 'agent-a' }); ok(!x.e, 'lease: a named call proceeds and takes the lease');
+  x = await run({ action: 'lease', op: 'status' }); ok(/held by "agent-a"/.test(x.r?.content[0].text), 'lease: status names the holder');
+  const before = calls.length; x = await run({ action: 'left_click', x: 200, y: 200, as: 'agent-b' });
+  ok(/IN USE by "agent-a"/.test(x.e ?? '') && calls.length === before, 'lease: a second agent is refused and nothing moved');
+  x = await run({ action: 'lease', op: 'release', as: 'agent-b' }); ok(/IN USE/.test(x.e ?? '') && !/mouse, keyboard/.test(x.e ?? ''), 'lease: only the holder can release (bare refusal, no input warning)');
+  x = await run({ action: 'lease', op: 'release', as: 'agent-a' }); ok(!x.e, 'lease: holder releases');
+  x = await run({ action: 'left_click', x: 200, y: 200, as: 'agent-b' }); ok(!x.e, 'lease: the other agent can now act');
+  fs.writeFileSync(path.join(h2, 'DESKTOP_LEASE'), JSON.stringify({ holder: 'agent-a', since: 1, expires: Date.now() - 1000 }));
+  x = await run({ action: 'left_click', x: 300, y: 300, as: 'agent-b' }); ok(!x.e, 'lease: a lapsed lease does not block');
   x = await run({ action: 'lease', op: 'acquire', as: 'bad name!' }); ok(/needs as/.test(x.e ?? ''), 'lease: a malformed name is rejected'); }
-// ── 0.12.1: a named script keeps its lease across a long wait (macbook 12-06: 'wait 30' x8 outlived the 120 s lease) ──
+// ── 0.12.1: a named script keeps its lease across a long wait (field 12-06: 'wait 30' x8 outlived the 120 s lease) ──
 { process.env.NEXUS_DESKTOP_LEASE_TTL_S = '15'; const h3 = fs.mkdtempSync(path.join(os.tmpdir(), 'lease2-'));
   const L2 = createDesktop({ mode: 'real', home: h3, backend: fake, maxWidth: 1280 });
   const rr = await L2.handle({ action: 'run', script: 'wait 18', as: 'scripter', screenshot: false });

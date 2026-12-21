@@ -1,6 +1,10 @@
 import {
+  registerVerbTools,
+  verbsEnabled
+} from "./chunk-KEREDULU.js";
+import {
   registerDesktopTool
-} from "./chunk-2KJXHEWW.js";
+} from "./chunk-WGW7AYVG.js";
 import {
   PERM_ALLOWS,
   SETTINGS_URL,
@@ -19,7 +23,7 @@ import {
   recordFile,
   triggerAutomationScript,
   writeRecord
-} from "./chunk-7VHLKR6G.js";
+} from "./chunk-VMFQSZQF.js";
 
 // src/mcp.ts
 import os from "node:os";
@@ -27,10 +31,11 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 async function createDesktopMCP(opts = {}) {
   const home = opts.home ?? process.env.NEXUS_BROWSER_HOME ?? path.join(os.homedir(), ".nexus-cortex", "browser");
-  const server = new McpServer({ name: "nexus-desktop", version: "0.14.0" });
-  const desktop = registerDesktopTool(server, home);
+  const server = new McpServer({ name: "nexus-desktop", version: "0.15.0" });
+  const desktop = registerDesktopTool(server, home, typeof opts.preflight === "boolean" ? { preflight: opts.preflight } : {});
   if (!desktop) throw new Error("nexus-desktop: NEXUS_DESKTOP is not set to virtual|real \u2014 run `cortex desktop enable`");
-  return { server, desktop, async close() {
+  const verbs = opts.verbs ?? verbsEnabled() ? registerVerbTools(server, desktop, home) : void 0;
+  return { server, desktop, verbs, async close() {
     try {
       await desktop.close?.();
     } catch {
@@ -264,6 +269,7 @@ async function runPermissionsCli(argv, deps) {
   if (flags.has("--help") || flags.has("-h")) {
     console.log([
       "nexus-desktop doctor [--json] [--dialogs] [--targets App1,App2]   show which macOS permissions are granted (never raises a dialog)",
+      "nexus-desktop doctor --front   read-only report of the front window as the keys-and-text rule reads it (ids with their kind, the windows of the front application, the remembered scan; no window titles; nothing typed or clicked)",
       "nexus-desktop setup-permissions [--yes] [--required-only] [--targets App1,App2]   ask macOS for each missing permission, one dialog at a time (run at the keyboard)"
     ].join("\n"));
     return 0;
@@ -286,4 +292,4 @@ export {
   runSetupPermissions,
   runPermissionsCli
 };
-//# sourceMappingURL=chunk-D3LOSLSY.js.map
+//# sourceMappingURL=chunk-WK4PCF4J.js.map

@@ -1,14 +1,14 @@
 // backend.ts — the one interface every platform backend implements (macOS, X11, Windows), plus the capability table the tests assert.
 // A backend READS and DRIVES one desktop; it knows nothing about leases, failsafe, the stop file, the allow-list policy, audit or the step
 // interpreter — desktop.ts wraps it with those, identically for every backend (so no backend can skip a safety check).
-import type { AxEl, AxTree, DeskState, Pt, Region } from './observe.js';
+import type { AxEl, AxTree, DeskState, Pt, Region, StackWin, WindowStack } from './observe.js';
 import type { SysDialog } from './permissions.js';
 
 export type Corner = 'tl' | 'tr' | 'bl' | 'br';
 /** 0.2.6 (field: typing into a Parallels Windows guest dropped/mangled characters): `paste` = clipboard + paste key (clipboard restored);
  *  `charDelayMs` = one character at a time with a pause. */
 export type TypeOpts = { via?: 'keys' | 'paste'; charDelayMs?: number; pasteKey?: string };
-export type { Pt, AxEl, AxTree };
+export type { Pt, AxEl, AxTree, StackWin, WindowStack };
 export type PixelRegion = [number, number, number, number];   // x1, y1, x2, y2 in SCREEN units of the backend (points on macOS/X11, physical pixels on Windows)
 
 export interface DesktopBackend {
@@ -58,18 +58,21 @@ export interface DesktopBackend {
   closeWindow?(w: { id?: string; app?: string; title?: string }): Promise<void>;
   /** 0.14: release any long-lived resource (the Windows helper process). */
   close?(): Promise<void>;
+  /** 0.15 (state-bound actions): the visible top-level windows in STACKING order, FRONT first, with id, owner application and frame (screen units). One cheap read; it never moves the
+   *  pointer. `pidFor` = ids whose process id is also wanted (X11 reads it per window, so only the owner's is asked for). Absent = the backend cannot say which window is on top. */
+  windowStack?(o?: { pidFor?: string[] }): Promise<WindowStack>;
   /** 0.14 (Windows): the "is anything stopping input right now" read: locked session, secure desktop, disconnected RDP. null = nothing known. */
   blocked?(): Promise<{ kind: 'secure_desktop' | 'locked_session' | 'disconnected_session'; note: string } | null>;
 }
 
 // ── capability table: what each backend can do. 'yes' = implemented and exercised; 'untested' = implemented, never run on the real OS; 'no' = not available.
 export type Cap = 'yes' | 'untested' | 'no';
-export const CAPABILITIES = ['capture', 'cheap_hash', 'front_sig', 'input_mouse', 'input_keys', 'type_unicode', 'paste', 'scroll', 'drag', 'windows_list', 'window_focus', 'state_snapshot', 'element_scan', 'element_press', 'element_set_value', 'menu_by_name', 'region_capture', 'system_dialog_detect', 'dpi_aware'] as const;
+export const CAPABILITIES = ['capture', 'cheap_hash', 'front_sig', 'input_mouse', 'input_keys', 'type_unicode', 'paste', 'scroll', 'drag', 'windows_list', 'window_focus', 'state_snapshot', 'element_scan', 'element_press', 'element_set_value', 'menu_by_name', 'region_capture', 'system_dialog_detect', 'dpi_aware', 'window_stack'] as const;
 export type Capability = typeof CAPABILITIES[number];
 export const CAPABILITY_TABLE: Record<'macos' | 'x11' | 'windows', Record<Capability, Cap>> = {
-  x11:     { capture: 'yes', cheap_hash: 'yes', front_sig: 'yes', input_mouse: 'yes', input_keys: 'yes', type_unicode: 'yes', paste: 'no', scroll: 'yes', drag: 'yes', windows_list: 'yes', window_focus: 'yes', state_snapshot: 'yes', element_scan: 'no', element_press: 'no', element_set_value: 'no', menu_by_name: 'no', region_capture: 'yes', system_dialog_detect: 'no', dpi_aware: 'no' },
-  macos:   { capture: 'yes', cheap_hash: 'untested', front_sig: 'no', input_mouse: 'yes', input_keys: 'yes', type_unicode: 'yes', paste: 'yes', scroll: 'yes', drag: 'yes', windows_list: 'yes', window_focus: 'yes', state_snapshot: 'yes', element_scan: 'yes', element_press: 'yes', element_set_value: 'yes', menu_by_name: 'yes', region_capture: 'yes', system_dialog_detect: 'yes', dpi_aware: 'yes' },
+  x11:     { capture: 'yes', cheap_hash: 'yes', front_sig: 'yes', input_mouse: 'yes', input_keys: 'yes', type_unicode: 'yes', paste: 'no', scroll: 'yes', drag: 'yes', windows_list: 'yes', window_focus: 'yes', state_snapshot: 'yes', element_scan: 'no', element_press: 'no', element_set_value: 'no', menu_by_name: 'no', region_capture: 'yes', system_dialog_detect: 'no', dpi_aware: 'no', window_stack: 'yes' },
+  macos:   { capture: 'yes', cheap_hash: 'untested', front_sig: 'no', input_mouse: 'yes', input_keys: 'yes', type_unicode: 'yes', paste: 'yes', scroll: 'yes', drag: 'yes', windows_list: 'yes', window_focus: 'yes', state_snapshot: 'yes', element_scan: 'yes', element_press: 'yes', element_set_value: 'yes', menu_by_name: 'yes', region_capture: 'yes', system_dialog_detect: 'yes', dpi_aware: 'yes', window_stack: 'untested' },
   // Windows: built and unit-tested against a protocol fake; NOT yet run on Windows. Every 'untested' becomes 'yes' only from a field run (test/field-windows.ps1).
-  windows: { capture: 'untested', cheap_hash: 'untested', front_sig: 'untested', input_mouse: 'untested', input_keys: 'untested', type_unicode: 'untested', paste: 'untested', scroll: 'untested', drag: 'untested', windows_list: 'untested', window_focus: 'untested', state_snapshot: 'untested', element_scan: 'untested', element_press: 'untested', element_set_value: 'untested', menu_by_name: 'no', region_capture: 'untested', system_dialog_detect: 'untested', dpi_aware: 'untested' },
+  windows: { capture: 'untested', cheap_hash: 'untested', front_sig: 'untested', input_mouse: 'untested', input_keys: 'untested', type_unicode: 'untested', paste: 'untested', scroll: 'untested', drag: 'untested', windows_list: 'untested', window_focus: 'untested', state_snapshot: 'untested', element_scan: 'untested', element_press: 'untested', element_set_value: 'untested', menu_by_name: 'no', region_capture: 'untested', system_dialog_detect: 'untested', dpi_aware: 'untested', window_stack: 'untested' },
 };
 export type { Region };

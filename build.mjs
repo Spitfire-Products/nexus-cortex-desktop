@@ -4,7 +4,7 @@
 import * as esbuild from 'esbuild';
 await esbuild.build({
   entryPoints: { permissions: 'src/permissions.ts', index: 'src/index.ts', server: 'src/server.ts', desktop: 'src/desktop.ts', 'desktop-script': 'src/desktop-script.ts', 'desktop-bus-daemon': 'src/desktop-bus-daemon.ts',
-    program: 'src/program.ts', axwindows: 'src/axwindows.ts', guards: 'src/guards.ts', 'guards-cli': 'src/guards-cli.ts', settle: 'src/settle.ts', act: 'src/act.ts', observe: 'src/observe.ts', backend: 'src/backend.ts', windows: 'src/backends/windows.ts', 'windows-protocol': 'src/backends/windows-protocol.ts' },
+    program: 'src/program.ts', axwindows: 'src/axwindows.ts', guards: 'src/guards.ts', 'guards-cli': 'src/guards-cli.ts', settle: 'src/settle.ts', act: 'src/act.ts', verbs: 'src/verbs.ts', preflight: 'src/preflight.ts', observe: 'src/observe.ts', backend: 'src/backend.ts', windows: 'src/backends/windows.ts', 'windows-protocol': 'src/backends/windows-protocol.ts' },
   outdir: 'dist', bundle: true, platform: 'node', format: 'esm', target: 'node20', splitting: true, sourcemap: true,
   external: ['zod', '@modelcontextprotocol/sdk', 'node:*'], logLevel: 'warning',
 });

@@ -27,6 +27,8 @@ var BACKEND_CALL_REQS = {
   closeWindow: () => [AX],
   blocked: () => [],
   close: () => [],
+  windowStack: () => [],
+  // 0.15: the public window-server list (CGWindowListCopyWindowInfo): frames and owners need no grant, so no dialog can come from it
   move: () => [AX],
   click: () => [AX],
   drag: () => [AX],
@@ -518,4 +520,4 @@ export {
   saveDirs,
   resolveSavePath
 };
-//# sourceMappingURL=chunk-7VHLKR6G.js.map
+//# sourceMappingURL=chunk-VMFQSZQF.js.map

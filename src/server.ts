@@ -12,6 +12,10 @@ import { runGuardsCli } from './guards-cli.js';
 
 // 0.12.2: `nexus-desktop --version` prints the version and exits — it must work without NEXUS_DESKTOP (a version check is not "turning the desktop on")
 const argv = process.argv.slice(2);
+// 0.15: `nexus-desktop --verbs` also offers the NexusSense verbs (same as NEXUS_DESKTOP_VERBS=1)
+if (argv.includes('--verbs')) process.env.NEXUS_DESKTOP_VERBS = '1';
+// 0.15: `nexus-desktop --no-preflight` turns off the live check before an addressed verb action (same as NEXUS_DESKTOP_PREFLIGHT=off)
+if (argv.includes('--no-preflight')) process.env.NEXUS_DESKTOP_PREFLIGHT = 'off';
 if (argv.includes('--version') || argv.includes('-v') || argv.includes('-V')) { process.stdout.write(`nexus-desktop ${DESKTOP_VERSION}\n`, () => process.exit(0)); await new Promise(() => {}); }
 
 // rc2: `nexus-desktop panic | cleanup` — the stop file for every server of this user + exact-identity kill, and the cleanup ledger (no MCP server, no NEXUS_DESKTOP needed)

@@ -198,7 +198,7 @@ function windowsBackend(apps, o = {}) {
   const call = (op, a = {}, ms) => client.call(op, a, ms);
   const num = (v) => Number(v) || 0;
   const allowed = (app) => apps.some((a) => a === app || a.toLowerCase() === app.toLowerCase() || path.win32.basename(a).toLowerCase().replace(/\.exe$/, "") === path.win32.basename(app).toLowerCase().replace(/\.exe$/, ""));
-  const rowOf = (w) => ({ id: String(w.id), app: String(w.proc ?? "?"), title: String(w.title ?? ""), cls: String(w.cls ?? ""), x: num(w.x), y: num(w.y), w: num(w.w), h: num(w.h) });
+  const rowOf = (w) => ({ id: String(w.id), app: String(w.proc ?? "?"), title: String(w.title ?? ""), cls: String(w.cls ?? ""), ...num(w.pid) > 0 ? { pid: num(w.pid) } : {}, x: num(w.x), y: num(w.y), w: num(w.w), h: num(w.h), ...w.min ? { min: true } : {} });
   const b = {
     name: `windows (powershell helper)`,
     client,
@@ -268,6 +268,11 @@ function windowsBackend(apps, o = {}) {
       const rows = r.windows ?? [];
       return rows.map((w) => `${w.id}	${w.title}	${num(w.x)},${num(w.y)} ${num(w.w)}x${num(w.h)}	${w.proc}`).join("\n") || "(no visible windows)";
     },
+    // 0.15 state-bound actions: the `windows` op is EnumWindows, which lists top-level windows from the topmost down (z-order); minimised ones carry `min`. Only visible, non-cloaked windows WITH A TITLE are listed.
+    async windowStack() {
+      const r = await call("windows");
+      return (r.windows ?? []).map((w) => ({ id: String(w.id), app: String(w.proc ?? ""), ...num(w.pid) > 0 ? { pid: num(w.pid) } : {}, title: String(w.title ?? ""), x: num(w.x), y: num(w.y), w: num(w.w), h: num(w.h), ...w.min ? { min: true } : {} }));
+    },
     async focus(target, opts) {
       await call("focus", { target, ...opts?.title ? { title: opts.title } : {} }, 1e4);
     },
@@ -279,7 +284,7 @@ function windowsBackend(apps, o = {}) {
       const r = await call("state");
       const fg = r.fg ?? null;
       const windows = (r.windows ?? []).map(rowOf);
-      return { app: String(fg?.proc ?? ""), window: String(fg?.title ?? ""), fgCls: String(fg?.cls ?? ""), windows, apps: [...new Set(windows.map((w) => w.app))], focus: null };
+      return { app: String(fg?.proc ?? ""), window: String(fg?.title ?? ""), fgCls: String(fg?.cls ?? ""), ...fg?.id !== void 0 && fg?.id !== null && String(fg.id) ? { frontId: String(fg.id) } : {}, windows, apps: [...new Set(windows.map((w) => w.app))], focus: null };
     },
     async blocked() {
       const r = await call("blocked");
@@ -350,4 +355,4 @@ export {
   windowsBackend,
   runWindowsDoctor
 };
-//# sourceMappingURL=chunk-23Q37KDF.js.map
+//# sourceMappingURL=chunk-A3ZHNSLA.js.map

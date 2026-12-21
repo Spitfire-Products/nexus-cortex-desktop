@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
 // Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
-// desktop-bus-daemon — the DETACHED process behind `desktop {action:"bus", op:"start"}` (0.8.1). Field 11-07 (macbook): bus state lived in
+// desktop-bus-daemon — the DETACHED process behind `desktop {action:"bus", op:"start"}` (0.8.1). Field 11-07 (field): bus state lived in
 // the calling process and its timers are unref'd, so a one-shot caller's bus died the moment that process exited. `bus start` now
 // spawns THIS file detached; it runs watch + bus with a ref'd keep-alive, writes <home>/bus-status.json every 15 s (no key material),
 // removes <home>/bus.pid on exit, and stops cleanly on SIGTERM (bus stop sends it — by PID, never by pattern).

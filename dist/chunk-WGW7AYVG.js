@@ -1,4 +1,7 @@
 import {
+  windowsBackend
+} from "./chunk-A3ZHNSLA.js";
+import {
   RunawayGuard,
   appendLedger,
   createsWindow,
@@ -16,13 +19,29 @@ import {
   settleConfig
 } from "./chunk-CPRI7VOQ.js";
 import {
+  MIN_DOCUMENT_H,
+  MIN_DOCUMENT_W,
+  MIN_ORDINARY_PX,
+  appMatches,
+  evaluatePreflight,
+  explainFront,
+  idKindFor,
+  notChecked,
+  parseMacWindowStack,
+  pickFront,
+  pickOwner,
+  preflightEnabled,
+  stackCtxToPx,
+  stackToPx,
+  summarizePreflight,
+  tagId,
+  titleHash
+} from "./chunk-HGVXLXW5.js";
+import {
   diffState,
   isDialogWin,
   mergeLight
-} from "./chunk-FLF4ONSE.js";
-import {
-  windowsBackend
-} from "./chunk-23Q37KDF.js";
+} from "./chunk-CYQRJW6J.js";
 import {
   AX,
   SETUP_COMMAND,
@@ -42,12 +61,12 @@ import {
   saveDirs,
   simulatedDialogRows,
   windowsRefusalText
-} from "./chunk-7VHLKR6G.js";
+} from "./chunk-VMFQSZQF.js";
 import {
   compileProgram,
   humanLabel,
   runProgram
-} from "./chunk-P5DNUXZQ.js";
+} from "./chunk-LWX3WYAI.js";
 import {
   fromRequest
 } from "./chunk-BQPZAF37.js";
@@ -64,7 +83,7 @@ import {
   parseMenuList,
   substitute,
   validateScript
-} from "./chunk-Y6MQZVKC.js";
+} from "./chunk-OEKL233X.js";
 import {
   AxWindowsError,
   JXA_WINDOWS_SYSTEM_EVENTS,
@@ -200,7 +219,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.14.0";
+var VERSION = "0.15.0";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -277,7 +296,7 @@ var run = (cmd, args, env, input, timeoutMs = 3e4) => new Promise((resolve, reje
     cmd,
     args,
     { env: env ?? process.env, encoding: "buffer", maxBuffer: 64 << 20, timeout: timeoutMs },
-    // 0.6.1 (macbook): the message used to embed `-e <the whole JXA script>` BEFORE stderr, so the real error was cut off — args are
+    // 0.6.1 (field): the message used to embed `-e <the whole JXA script>` BEFORE stderr, so the real error was cut off — args are
     // abbreviated now, stderr comes first-class, and a timeout says so
     (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
@@ -576,11 +595,34 @@ function x11Backend(display, apps) {
       for (const id of ids) {
         const title = fixMojibake(String(await xdo("getwindowname", id).catch(() => Buffer.from(""))).trim());
         const pid = String(await xdo("getwindowpid", id).catch(() => Buffer.from(""))).trim();
-        windows.push({ id, app: /^\d+$/.test(pid) ? comm(pid) : "?", title });
+        windows.push({ id, app: /^\d+$/.test(pid) ? comm(pid) : "?", title, .../^\d+$/.test(pid) ? { pid: Number(pid) } : {} });
       }
       const act = await activeId(ids);
       const fw = windows.find((w) => w.id === act);
-      return { app: fw?.app ?? "", window: fw?.title ?? "", windows, apps: [...new Set(windows.map((w) => w.app))], focus: null };
+      return { app: fw?.app ?? "", window: fw?.title ?? "", ...fw?.id ? { frontId: fw.id } : {}, windows, apps: [...new Set(windows.map((w) => w.app))], focus: null };
+    },
+    // 0.15 STATE-BOUND ACTIONS: the visible named windows in STACKING order, FRONT first, read WITHOUT touching the pointer. `xdotool search` walks the X tree bottom to top, so its order IS the
+    // stacking order (checked on a bare Xvfb and under a window manager); the frames come from the same process (`getwindowgeometry --shell %@`). The process id is read for the ids asked
+    // for (one more spawn per window otherwise). A named window nested inside another is listed like a top-level one (xdotool cannot say which is which): apps that name their child windows show up.
+    async windowStack(o) {
+      const raw = String(await xdo("search", "--onlyvisible", "--name", ".", "getwindowgeometry", "--shell", "%@").catch((e) => {
+        if (/xdo instance|display/i.test(String(e?.message))) throw e;
+        return Buffer.from("");
+      }));
+      const out = [];
+      for (const blk of raw.split(/(?=^WINDOW=)/m)) {
+        const v = (k) => Number(new RegExp(`^${k}=(-?\\d+)`, "m").exec(blk)?.[1]);
+        const id = /^WINDOW=(\d+)/m.exec(blk)?.[1];
+        const x = v("X"), y = v("Y"), w = v("WIDTH"), h = v("HEIGHT");
+        if (id && [x, y, w, h].every(Number.isFinite) && w > 0 && h > 0) out.push({ id, app: "", x, y, w, h });
+      }
+      for (const id of o?.pidFor ?? []) {
+        const w = out.find((r) => r.id === id);
+        if (!w) continue;
+        const pid = String(await xdo("getwindowpid", id).catch(() => Buffer.from(""))).trim();
+        if (/^\d+$/.test(pid)) w.pid = Number(pid);
+      }
+      return out.reverse().slice(0, 200);
     },
     // rc2: close ONE window by id, asking it to quit first (WM_DELETE_WINDOW), destroying it only if it is still there. Never saves anything.
     async closeWindow(w) {
@@ -641,7 +683,7 @@ function run(argv) { var se = Application('System Events'); var p = argv[0] ? se
   return p.name() + '\\n' + out.join('\\n'); }`;
 var JXA_AX = `function nm(x) { try { var v = x.name(); return v === null || v === undefined ? '' : String(v); } catch (e) { return ''; } }
 function pick(se, o) { var p = o.app ? se.processes.byName(o.app) : se.processes.whose({ frontmost: true })[0];
-  // 0.11.5 (m2 macOS 15.3.1, TextEdit not frontmost): p.windows() threw "Can't convert types (-1700)" \u2014 every scan/grab of that app failed.
+  // 0.11.5 (field macOS 15.3.1, TextEdit not frontmost): p.windows() threw "Can't convert types (-1700)" \u2014 every scan/grab of that app failed.
   // Fall back to the AXWindows attribute, then to the process's AXWindow-role children; each step failing is named in the error.
   var wins = null, how = [], w = null;
   try { wins = p.windows(); } catch (e) { how.push('windows(): ' + e.message); }
@@ -661,12 +703,12 @@ function fromProps(props, path) { props = props || {};
 function resolve(w, path) { var cur = w; for (var i = 0; i < path.length; i++) cur = cur.uiElements[path[i]]; return cur; }
 function run(argv) { var o = JSON.parse(argv[0]), se = Application('System Events'), pw = pick(se, o);
   if (o.op === 'scan') { var out = [], max = o.max || 250, depth = o.depth || 12, trunc = false, events = 0, batched = 0, abatched = 0;
-    // 0.4.1 (macbook: Finder 250 elements = 33 s at one Apple Event per element): fetch ALL children's properties in ONE event
+    // 0.4.1 (field: Finder 250 elements = 33 s at one Apple Event per element): fetch ALL children's properties in ONE event
     // (node.uiElements.properties()) and recurse only into CONTAINER roles; per-element fallback if the bridge refuses the batch form.
     var CONT = { AXGroup: 1, AXScrollArea: 1, AXSplitGroup: 1, AXToolbar: 1, AXTabGroup: 1, AXOutline: 1, AXTable: 1, AXRow: 1, AXList: 1, AXBrowser: 1,
       AXLayoutArea: 1, AXLayoutItem: 1, AXSheet: 1, AXDrawer: 1, AXCell: 1, AXColumn: 1, AXGrid: 1, AXRadioGroup: 1, AXPopover: 1, AXUnknown: 1, AXWebArea: 1, AXSplitter: 0 };
     var batchOK = null;   // 0.5.1: Big Sur refused the batch form at EVERY node in 0.4.1 (87.7 s / 501 events) \u2014 try once, cache the answer
-    // 0.5.3 (macbook, Big Sur): per-ATTRIBUTE batching works where properties() is refused \u2014 node.uiElements.role() returns EVERY
+    // 0.5.3 (field, Big Sur): per-ATTRIBUTE batching works where properties() is refused \u2014 node.uiElements.role() returns EVERY
     // child's role in ONE Apple Event (name(), position() \u2026 likewise). Roles first (gives the count); 4+ children \u2192 one event per attribute.
     var col = function (ue, attr, n) { events++; try { var r = ue[attr](); return (r && r.length === n) ? r : []; } catch (e) { return []; } };
     var t0 = Date.now(), budget = o.budget_ms || 90000, diag = null, timedOut = false;
@@ -747,6 +789,15 @@ function run() { var a = $.NSWorkspace.sharedWorkspace.frontmostApplication; if 
   var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
   for (var i = 0; i < list.length; i++) { var w = list[i]; if (Number(w.kCGWindowOwnerPID) === pid && Number(w.kCGWindowLayer) === 0 && w.kCGWindowBounds) { var b = w.kCGWindowBounds; if (b.Width > 40 && b.Height > 40) return b.X + ' ' + b.Y + ' ' + b.Width + ' ' + b.Height; } }
   return ''; }`;
+var JXA_WINDOW_STACK = `ObjC.import('AppKit'); ObjC.import('CoreGraphics');
+function run() { var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [], out = [], disp = [], fpid = 0, fapp = '';
+  for (var i = 0; i < list.length && out.length < 300; i++) { var w = list[i], b = w.kCGWindowBounds; if (!b) continue;
+    out.push({ id: String(w.kCGWindowNumber), pid: Number(w.kCGWindowOwnerPID), app: String(w.kCGWindowOwnerName || ''), layer: Number(w.kCGWindowLayer), alpha: w.kCGWindowAlpha === undefined ? 1 : Number(w.kCGWindowAlpha),
+      title: w.kCGWindowName ? String(w.kCGWindowName) : '', x: b.X, y: b.Y, w: b.Width, h: b.Height }); }
+  try { var fa = $.NSWorkspace.sharedWorkspace.frontmostApplication; if (fa) { fpid = Number(fa.processIdentifier); fapp = String(ObjC.unwrap(fa.localizedName) || ''); } } catch (e) { fpid = 0; fapp = ''; }
+  try { var sc = $.NSScreen.screens, n = Number(sc.count), ph = 0; for (var k = 0; k < n; k++) { var f = sc.objectAtIndex(k).frame; if (k === 0) ph = f.size.height; disp.push({ x: f.origin.x, y: ph - f.origin.y - f.size.height, w: f.size.width, h: f.size.height }); } } catch (e) { disp = []; }
+  return JSON.stringify({ windows: out, displays: disp, front_pid: fpid, front_app: fapp }); }`;
+var MAC_WINDOW_STACK_JXA = JXA_WINDOW_STACK;
 var JXA_CLOSE = `${JXA_AX_COMMON}
 function run(argv) { var o = JSON.parse(argv[0]), a = findApp(o.app); if (!a) throw new Error('no running app named "' + o.app + '"');
   var ax = $.AXUIElementCreateApplication(a.processIdentifier), wins = axv(ax, 'AXWindows'), hit = null;
@@ -937,6 +988,10 @@ function macBackend(apps, useCliclick = onPath("cliclick"), hooks, jxaRunner = d
       const n = out.split(/\s+/).map(Number);
       return n.length === 4 && n.every(Number.isFinite) && n[2] > 0 && n[3] > 0 ? [n[0], n[1], n[0] + n[2], n[1] + n[3]] : null;
     },
+    // 0.15: the window stack for state-bound actions (one osascript; front first; see JXA_WINDOW_STACK). NOT yet run on a Mac.
+    async windowStack() {
+      return parseMacWindowStack(String(await run("osascript", ["-l", "JavaScript", "-e", JXA_WINDOW_STACK], void 0, void 0, 4e3)));
+    },
     async move(p) {
       useCliclick ? await cc(`m:${p.x},${p.y}`) : await jxa("move", p.x, p.y);
     },
@@ -1104,7 +1159,7 @@ end tell`], void 0, void 0, 12e3 + text.length * (Math.min(500, d) + 60));
     }
   };
 }
-var READ_ONLY_ACTIONS = /^(screenshot|shot|info|windows|stats|scan|grab|context|watch|cursor_position|zoom|wait|guest_ping|guest_windows|guest_scan|guest_grab)$/;
+var READ_ONLY_ACTIONS = /^(screenshot|shot|info|windows|stats|scan|grab|context|watch|cursor_position|zoom|wait|guest_ping|guest_windows|guest_scan|guest_grab|verb_gate|verb_refuse|verb_front|verb_front_window|verb_front_report|verb_workspace|verb_scan|verb_grab)$/;
 var DEFAULT_APPS = process.platform === "darwin" ? ["Disk Utility", "Terminal", "Finder", "System Settings", "System Information", "Activity Monitor", "Console", "TextEdit", "Safari"] : process.platform === "win32" ? ["notepad.exe", "calc.exe", "mspaint.exe", "explorer.exe", "snippingtool.exe"] : ["xterm", "gnome-terminal", "gedit", "nautilus", "gnome-disks", "xclock"];
 function desktopMode() {
   const m = (process.env.NEXUS_DESKTOP || process.env.NEXUS_BROWSER_DESKTOP || "").toLowerCase();
@@ -1384,7 +1439,7 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
     audit({ action: "save_screenshot", file: path2.basename(full), bytes: png.length, ok: true });
     return `saved ${full} (${png.length} bytes)`;
   }
-  const errClass = (m) => /FAILSAFE/.test(m) ? "failsafe" : /^runaway guard/.test(m) ? "runaway" : /refused: .*(front window|front-window)|does not match expect_front/.test(m) ? "front_guard" : /STOPPED/.test(m) ? "stopped" : /Unattended mode never shows/.test(m) ? "permission_refused" : /permission dialog is open/.test(m) ? "dialog_open" : /did not come to the front|front app is still/.test(m) ? "focus_failed" : /permission|Accessibility|Screen Recording/i.test(m) ? "permission" : /pointer was moved/.test(m) ? "cursor_moved" : /input was ignored/.test(m) ? "input_ignored" : /allow-list/.test(m) ? "allow_list" : /outside the|coordinate must|region must/.test(m) ? "coordinate" : /secure desktop|locked or disconnected|UIPI|session is (locked|disconnected)|workstation is locked/i.test(m) ? "blocked" : /timed? ?out|ETIMEDOUT|SIGTERM/i.test(m) ? "timeout" : /cliclick|type encoding/i.test(m) ? "backend" : "other";
+  const errClass = (m) => /^no_target: /.test(m) ? "no_target" : /^not_front: /.test(m) ? "not_front" : /^stale: /.test(m) ? "stale" : /^covered: /.test(m) ? "covered" : /FAILSAFE/.test(m) ? "failsafe" : /^runaway guard/.test(m) ? "runaway" : /refused: .*(front window|front-window)|does not match expect_front/.test(m) ? "front_guard" : /STOPPED/.test(m) ? "stopped" : /Unattended mode never shows/.test(m) ? "permission_refused" : /permission dialog is open/.test(m) ? "dialog_open" : /did not come to the front|front app is still/.test(m) ? "focus_failed" : /permission|Accessibility|Screen Recording/i.test(m) ? "permission" : /pointer was moved/.test(m) ? "cursor_moved" : /input was ignored/.test(m) ? "input_ignored" : /allow-list/.test(m) ? "allow_list" : /outside the|coordinate must|region must/.test(m) ? "coordinate" : /secure desktop|locked or disconnected|UIPI|session is (locked|disconnected)|workstation is locked/i.test(m) ? "blocked" : /timed? ?out|ETIMEDOUT|SIGTERM/i.test(m) ? "timeout" : /cliclick|type encoding/i.test(m) ? "backend" : "other";
   function summarize(sinceMin, logPath) {
     let rows = [];
     try {
@@ -1433,8 +1488,8 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
       last_ts: rows.at(-1)?.ts ?? null
     };
   }
-  async function guard() {
-    if ((await perms()).accessibility === false) throw new Error("macOS permission missing: Accessibility is not granted to the app running this agent (System Preferences \u2192 Security & Privacy \u2192 Privacy \u2192 Accessibility), so clicks and keys would be silently ignored. Restart that app after granting.");
+  async function guard(readOnly = false) {
+    if (!readOnly && (await perms()).accessibility === false) throw new Error("macOS permission missing: Accessibility is not granted to the app running this agent (System Preferences \u2192 Security & Privacy \u2192 Privacy \u2192 Accessibility), so clicks and keys would be silently ignored. Restart that app after granting.");
     if (stopLatched) {
       if (!stopActive() && !stopVanishLogged) {
         stopVanishLogged = true;
@@ -1633,6 +1688,103 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
     const [cx, cy] = centerPx(el, g);
     const label = el.t || el.d;
     return `e${i + 1}	${el.r.replace(/^AX/, "")}${el.sr ? `/${el.sr.replace(/^AX/, "")}` : ""}	${label ? JSON.stringify(label.slice(0, 80)) : "-"}	@[${cx},${cy}] ${Math.round(el.w / g.f)}\xD7${Math.round(el.h / g.f)}${el.v && el.v !== label ? `	value=${JSON.stringify(el.v.slice(0, 60))}` : ""}${el.e ? "" : "	(disabled)"}${el.f ? "	(focused)" : ""}`;
+  };
+  const pxRect = (x, y, w, h, f) => [x, y, w, h].every((v) => typeof v === "number" && Number.isFinite(v)) ? { x: Math.round(x / f), y: Math.round(y / f), w: Math.round(w / f), h: Math.round(h / f) } : { x: 0, y: 0, w: 0, h: 0 };
+  async function verbWindows(g) {
+    if (!backend.state) return { rows: [], front: { app: backend.frontApp ? await backend.frontApp().catch(() => "") : "", window: "" }, note: `this backend cannot list windows (${backend.name})` };
+    const st = await backend.state({ full: true, timeoutMs: 8e3 });
+    const frames = /* @__PURE__ */ new Map();
+    if (st.windows.some((w) => typeof w.w !== "number")) {
+      const txt = String(await backend.windows().catch(() => ""));
+      for (const line of txt.split("\n")) {
+        const c = line.split("	");
+        const m = /^(-?\d+),(-?\d+) (\d+)x(\d+)$/.exec(c[2] ?? "");
+        if (c[0] && m) frames.set(c[0], [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]);
+      }
+    }
+    let focusedSeen = false;
+    const rows = st.windows.slice(0, 60).map((w) => {
+      const fr = w.id ? frames.get(w.id) : void 0;
+      const r = fr ? pxRect(fr[0], fr[1], fr[2], fr[3], g.f) : pxRect(w.x, w.y, w.w, w.h, g.f);
+      const focused = !focusedSeen && w.app === st.app && w.title === st.window;
+      if (focused) focusedSeen = true;
+      return { ...w.id ? { id: w.id } : {}, ...w.pid ? { pid: w.pid } : {}, app: w.app, title: w.title, ...r, focused, ...w.min ? { min: true } : {}, ...isDialogWin(w) ? { dialog: true } : {} };
+    });
+    return { rows, front: { app: st.app, window: st.window }, ...st.frontId ?? rows.find((r) => r.focused)?.id ? { frontId: String(st.frontId ?? rows.find((r) => r.focused)?.id) } : {}, ...st.windows_error ? { note: `window list incomplete: ${st.windows_error}` } : {} };
+  }
+  const secure = (el) => /SecureTextField/.test(`${el.r} ${el.sr ?? ""}`);
+  const preflightOn = () => preflightEnabled(process.env, o.preflight);
+  const ownerOf = (x) => ({ id: String(x.id), ...tagId(idKindFor(backend.name, "state"), String(x.id)) ? { ident: tagId(idKindFor(backend.name, "state"), String(x.id)) } : {}, ...x.pid ? { pid: x.pid } : {}, app: x.app, th: titleHash(x.title), x: x.x, y: x.y, w: x.w, h: x.h });
+  async function scanOwner(g, app, windowTitle) {
+    if (!preflightOn()) return { owner: null, why: "the preflight is off (NEXUS_DESKTOP_PREFLIGHT=off)" };
+    if (!backend.windowStack) return { owner: null, why: `this backend cannot read the window stack (${backend.name})` };
+    try {
+      const own = pickOwner(stackToPx(await backend.windowStack(), g.f), app, windowTitle);
+      return own ? { owner: { ...own, ident: tagId(idKindFor(backend.name, "stack"), own.id) } } : { owner: null, why: `no window of ${JSON.stringify(app)} was in the window stack at scan time` };
+    } catch (e) {
+      return { owner: null, why: `the window stack could not be read at scan time: ${String(e?.message ?? e).slice(0, 80)}` };
+    }
+  }
+  const PREFLIGHT_ACTIONS = /^(left_click|right_click|middle_click|double_click|triple_click|mouse_move|scroll|left_click_drag)$/;
+  async function preflightGate(a, g) {
+    const b = a._bind;
+    if (!b || !PREFLIGHT_ACTIONS.test(a.action)) return;
+    const slot = a._pre ??= {};
+    const t0 = Date.now();
+    const notes = /^x11/i.test(backend.name) ? ["windows without a name are not in the stack"] : /^windows/i.test(backend.name) ? ["only windows with a title are in the stack"] : [];
+    if (!preflightOn()) {
+      slot.out = notChecked("the preflight is off (NEXUS_DESKTOP_PREFLIGHT=off)");
+      return;
+    }
+    if (!b.win) {
+      slot.out = notChecked(b.why ?? "the scan did not identify the window that owns this address");
+      return;
+    }
+    if (!backend.windowStack) {
+      slot.out = notChecked(`this backend cannot read the window stack (${backend.name})`);
+      return;
+    }
+    let stack;
+    try {
+      stack = await backend.windowStack({ pidFor: [b.win.id] });
+    } catch (e) {
+      slot.out = notChecked(`the window stack could not be read: ${String(e?.message ?? e).slice(0, 80)}`, Date.now() - t0);
+      return;
+    }
+    const px = stackToPx(stack, g.f);
+    const cpx = stackCtxToPx(stack.ctx, g.f);
+    let r = evaluatePreflight(b, px, Date.now() - t0, void 0, notes, cpx);
+    if (r.refusal?.startsWith("covered: another window") && backend.state) {
+      try {
+        const st = await backend.state({ full: false, timeoutMs: 2e3 });
+        const by = new Map(st.windows.filter((w) => w.id).map((w) => [String(w.id), w.app && w.app !== "?" ? w.app : w.title]));
+        r = evaluatePreflight(b, px, Date.now() - t0, (id) => by.get(id) ?? "", notes, cpx);
+      } catch {
+      }
+    }
+    slot.out = r.out;
+    if (r.refusal) {
+      slot.refusal = r.refusal;
+      throw new Error(r.refusal);
+    }
+  }
+  const verbRow = (el, i, g) => {
+    const [cx, cy] = centerPx(el, g);
+    const sec = secure(el);
+    return {
+      ref: `e${i + 1}`,
+      role: el.r.replace(/^AX/, ""),
+      ...el.sr ? { sub: el.sr.replace(/^AX/, "") } : {},
+      name: (el.t || el.d || "").slice(0, 80),
+      ...el.v && el.v !== (el.t || el.d) ? { value: sec ? "(hidden: secure field)" : el.v.slice(0, 80) } : {},
+      cx,
+      cy,
+      w: Math.round(el.w / g.f),
+      h: Math.round(el.h / g.f),
+      ...el.e ? {} : { disabled: true },
+      ...el.f ? { focused: true } : {},
+      interactive: AX_INTERACTIVE.has(el.r)
+    };
   };
   const guestDir = o.guestDir ?? process.env.NEXUS_BROWSER_GUEST_DIR ?? path2.join(os2.homedir(), "nexus-guest-bridge");
   let lastGuestScan = null;
@@ -1841,6 +1993,98 @@ ${el.aid}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : !el.
       }
     }
     return parts.length ? parts.join(" | ") : null;
+  }
+  async function frontReadings() {
+    let app = "", title = "", stateId;
+    try {
+      const windowReadable = !backend.state ? false : await policy.known([AX, autoReq(SYSTEM_EVENTS)]);
+      if (backend.state && windowReadable) {
+        const st = await backend.state({ full: false, timeoutMs: 4e3 });
+        app = st.app;
+        title = st.window;
+        stateId = st.frontId;
+      } else if (backend.frontApp) app = String(await backend.frontApp() ?? "").trim();
+      else return { why: `this backend cannot read the front window (${backend.name})` };
+    } catch (e) {
+      return { why: String(e?.message ?? e).split("\n")[0].slice(0, 120) };
+    }
+    if (!app) return { why: "no front application was reported" };
+    return { app, title, ...stateId ? { stateId } : {} };
+  }
+  async function frontWindowNow() {
+    const rd = await frontReadings();
+    if ("why" in rd) return rd;
+    const { app } = rd;
+    let { title } = rd;
+    let id;
+    let pid;
+    const fromState = () => tagId(idKindFor(backend.name, "state"), rd.stateId);
+    const fromStack = async () => {
+      if (!backend.windowStack) return;
+      try {
+        const raw = await backend.windowStack();
+        const c = raw.ctx;
+        const g = geo ?? await geometry();
+        const w = pickFront(stackToPx(raw, g.f), { ...c?.frontPid !== void 0 ? { pid: c.frontPid } : {}, app: c?.frontApp || app, ...title ? { title } : {} });
+        if (w) {
+          id = tagId(idKindFor(backend.name, "stack"), w.id);
+          pid = w.pid;
+          if (!title && w.title) title = w.title;
+        }
+      } catch {
+      }
+    };
+    if (/^macos/i.test(backend.name)) {
+      await fromStack();
+      id ??= fromState();
+    } else {
+      id = fromState();
+      if (!id) await fromStack();
+    }
+    return { app, title, ...id ? { id } : {}, ...pid !== void 0 ? { pid } : {} };
+  }
+  async function frontReport() {
+    const tid = (t) => ({ title_len: (t ?? "").length, title_hash: titleHash(t ?? "") });
+    const rd = await frontReadings();
+    const out = { backend: backend.name, id_kinds: { stack: idKindFor(backend.name, "stack"), state: idKindFor(backend.name, "state") } };
+    if ("why" in rd) {
+      out.front = { read: `unreadable: ${rd.why}` };
+    } else {
+      out.front = { read: "ok", app: rd.app, ...tid(rd.title) };
+      out.state_source = { id: tagId(idKindFor(backend.name, "state"), rd.stateId) ?? null, note: rd.stateId ? "state() reported a window id" : "state() reported no window id" + (/^macos/i.test(backend.name) ? " (System Events names no ids on macOS: expected)" : "") };
+    }
+    if (!backend.windowStack) out.stack_source = { read: `this backend cannot read the window stack (${backend.name})` };
+    else {
+      try {
+        const first = await backend.windowStack();
+        const stack = /^x11/i.test(backend.name) ? await backend.windowStack({ pidFor: first.slice(0, 40).map((w) => w.id) }) : first;
+        const c = stack.ctx;
+        const app = "why" in rd ? "" : rd.app;
+        const frontRaw = "why" in rd ? void 0 : rd.stateId;
+        const frontPid = c?.frontPid ?? (frontRaw ? stack.find((w) => w.id === frontRaw)?.pid : void 0);
+        const who = { ...frontPid !== void 0 ? { pid: frontPid } : {}, app: c?.frontApp || app };
+        const g = geo ?? await geometry();
+        const ex = who.pid !== void 0 || who.app ? explainFront(stackToPx(stack, g.f), { ...who, ...!("why" in rd) && rd.title ? { title: rd.title } : {} }) : null;
+        const pick = ex?.pick ? stack.find((w) => w.id === ex.pick.id) ?? null : null;
+        const skippedIds = new Map((ex?.skipped ?? []).map((k) => [k.win.id, k.why]));
+        const mine = stack.filter((w) => (w.pid !== void 0 && who.pid !== void 0 ? w.pid === who.pid : !!who.app && appMatches(w.app, who.app)) || !!frontRaw && w.id === frontRaw);
+        out.stack_source = {
+          read: "ok",
+          windows_in_stack: stack.length,
+          context: { displays: c?.displays?.length ?? null, front_pid: frontPid ?? null, front_app: c?.frontApp ?? null },
+          picked_id: pick ? tagId(idKindFor(backend.name, "stack"), pick.id) : null,
+          windows_of_front_application: mine.slice(0, 40).map((w) => ({ id: tagId(idKindFor(backend.name, "stack"), w.id), layer: w.layer ?? null, size: [Math.round(w.w), Math.round(w.h)], at: [Math.round(w.x), Math.round(w.y)], ...w.min ? { minimised: true } : {}, ...tid(w.title), picked: !!pick && pick.id === w.id, ...skippedIds.has(w.id) ? { skipped: skippedIds.get(w.id) } : {} })),
+          pick_why: ex?.why ?? "none",
+          thresholds: { tiny_px: MIN_ORDINARY_PX, document_px: [MIN_DOCUMENT_W, MIN_DOCUMENT_H], unit: "screenshot pixels" }
+        };
+        if (mine.length > 40) out.stack_source.more = mine.length - 40;
+      } catch (e) {
+        out.stack_source = { read: `failed: ${String(e?.message ?? e).split("\n")[0].slice(0, 120)}` };
+      }
+    }
+    const now = await frontWindowNow();
+    out.resolved = "why" in now ? { why: now.why } : { app: now.app, id: now.id ?? null, ...tid(now.title) };
+    return out;
   }
   async function shotWithFront() {
     const [sh, front] = await Promise.all([shot(), typeGuardOn ? frontSignature().catch(() => null) : Promise.resolve(null)]);
@@ -2837,7 +3081,8 @@ ${hotkeyCatalog(platformOf(a))}` }] };
           shared_stop_file: sharedStop,
           stopped: stopActive(),
           runaway_guard: { ...runaway.status(), window_observation: obsError ? `UNAVAILABLE (${obsError.slice(0, 160)}): only the input-pattern limits apply` : winSnap ? winBad.size ? `ok, except ${[...winBad].slice(0, 5).join(", ")} (the windows of those apps could not be read and are not observed)` : "ok" : "not started (first action takes the baseline)" },
-          launch_allow_list: apps
+          launch_allow_list: apps,
+          state_bound_preflight: preflightOn() ? "on" : "off"
         })), text(`@nexus-cortex/desktop ${VERSION} (${backend.name}, ${o.mode})`), text(versionText())] };
       }
       case "screenshot": {
@@ -2952,6 +3197,106 @@ ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w >
           size_px: [Math.round(live.w / g.f), Math.round(live.h / g.f)]
         }, null, 1))] };
       }
+      case "verb_gate":
+        return { content: [text("ok")] };
+      case "verb_refuse": {
+        const why = String(a.reason ?? "refused");
+        (a._pre ??= {}).refusal = why;
+        throw new Error(why);
+      }
+      // 0.15: a state_id the verb layer refused: an error that goes through handle() so the refusal is audited
+      case "verb_front": {
+        const sig = await frontSignature().catch(() => null);
+        if (sig && typeGuardOn) shotFront = sig;
+        const fr = await backend.frontFrame?.().catch(() => null);
+        return { content: [text(JSON.stringify({ front: sig, rect: fr ? { x: Math.round(fr[0] / g.f), y: Math.round(fr[1] / g.f), w: Math.round((fr[2] - fr[0]) / g.f), h: Math.round((fr[3] - fr[1]) / g.f) } : null }))] };
+      }
+      case "verb_front_report":
+        return { content: [text(JSON.stringify(await frontReport()))] };
+      // rc4: `nexus-desktop doctor --front` (read-only; no titles)
+      case "verb_front_window":
+        return { content: [text(JSON.stringify(await frontWindowNow()))] };
+      // 0.15.0: what the verb layer compares before it sends keys or text (never refuses itself: { why } says it could not be read)
+      case "verb_workspace": {
+        const w = await verbWindows(g);
+        const c = await backend.cursor().catch(() => null);
+        if (typeGuardOn && w.front.app && !guestAlive()) shotFront = `${w.front.app}${w.front.window ? ` \u2014 ${w.front.window}` : ""}`;
+        else if (typeGuardOn) {
+          const sig = await frontSignature().catch(() => null);
+          if (sig) shotFront = sig;
+        }
+        return { content: [text(JSON.stringify({ backend: backend.name, screen: { w: g.w, h: g.h, shot: [g.sw, g.sh], scale: +g.f.toFixed(4) }, cursor: c ? [Math.round(c.x / g.f), Math.round(c.y / g.f)] : null, front: w.front, windows: w.rows, ...w.note ? { note: w.note } : {} }))] };
+      }
+      case "verb_scan": {
+        const f = a.filter ?? {};
+        const q2 = typeof f.hasText === "string" && f.hasText ? f.hasText.toLowerCase() : null;
+        const role = f.role ? String(f.role).toLowerCase().replace(/^ax/, "") : null;
+        if (backend.axScan) {
+          const ts2 = Date.now();
+          const tree = await backend.axScan({ app: a.app, window: a.window, max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
+          lastScan = { ...tree, at: Date.now() };
+          persist(axScanFile, lastScan);
+          const rows2 = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (f.interactive ? AX_INTERACTIVE.has(el.r) : true) && (role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().includes(role) : true) && (q2 ? `${el.t}
+${el.d}
+${secure(el) ? "" : el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0)).map(({ el, i }) => verbRow(el, i, g));
+          let winHits = [];
+          if (a.windows_too && q2 && backend.state) winHits = (await verbWindows(g).catch(() => ({ rows: [] }))).rows.filter((x) => `${x.title}
+${x.app}`.toLowerCase().includes(q2));
+          const own = await scanOwner(g, tree.app, tree.window);
+          let lookId = own.owner?.ident;
+          if (!lookId) {
+            const fw = await frontWindowNow().catch(() => null);
+            if (fw && !("why" in fw) && fw.id && appMatches(fw.app, tree.app) && (!fw.title || !tree.window || fw.title === tree.window)) lookId = fw.id;
+          }
+          return { content: [text(JSON.stringify({ level: "elements", app: tree.app, window: tree.window, ...lookId ? { look_id: lookId } : {}, total: tree.els.length, ms: Date.now() - ts2, partial: !!tree.timed_out, rows: rows2, ...winHits.length ? { windows: winHits } : {}, owner: own.owner, ...own.why ? { owner_note: own.why } : {} }))] };
+        }
+        const ts = Date.now();
+        const w = await verbWindows(g);
+        const want = (s) => typeof s === "string" && s ? s.toLowerCase() : null;
+        const wa = want(a.app), ww = want(a.window);
+        const rows = w.rows.map((x, i) => ({ x, i })).filter(({ x }) => (wa ? x.app.toLowerCase().includes(wa) : true) && (ww ? x.title.toLowerCase().includes(ww) : true) && (q2 ? `${x.title}
+${x.app}`.toLowerCase().includes(q2) : true) && (role ? "window".includes(role) : true) && (a.include_hidden ? true : x.w > 0 && x.h > 0)).map(({ x, i }) => ({
+          ref: `e${i + 1}`,
+          role: "window",
+          name: x.title.slice(0, 80),
+          app: x.app,
+          ...x.id ? { id: x.id } : {},
+          cx: x.x + Math.round(x.w / 2),
+          cy: x.y + Math.round(x.h / 2),
+          w: x.w,
+          h: x.h,
+          ...x.focused ? { focused: true } : {},
+          interactive: true,
+          ...x.id && !x.min ? { win: ownerOf(x) } : {}
+        }));
+        return { content: [text(JSON.stringify({ level: "windows", app: w.front.app, window: w.front.window, ...w.frontId ? { front_id: tagId(idKindFor(backend.name, "state"), w.frontId) } : {}, total: w.rows.length, ms: Date.now() - ts, partial: false, rows, ...w.note ? { note: w.note } : {} }))] };
+      }
+      case "verb_grab": {
+        if (a.win_id) {
+          const w = (await verbWindows(g)).rows.find((x) => x.id === String(a.win_id));
+          if (!w) throw new Error(`the window ${a.win_id} is gone (workspace lists the open ones)`);
+          return { content: [text(JSON.stringify({ ref: a.ref, role: "window", name: w.title, app: w.app, id: w.id, focused: w.focused, at: [w.x + Math.round(w.w / 2), w.y + Math.round(w.h / 2)], size: [w.w, w.h] }))] };
+        }
+        if (!backend.axAct) throw new Error("grab of an element needs the accessibility tree, which this backend does not have (grab a window address from scan, or use screenshot)");
+        const el = refEl(a.ref);
+        const live = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: "get" });
+        const [cx, cy] = centerPx(live, g);
+        const sec = secure(live);
+        return { content: [text(JSON.stringify({
+          ref: a.ref,
+          role: live.r.replace(/^AX/, ""),
+          ...live.sr ? { sub: live.sr.replace(/^AX/, "") } : {},
+          name: live.t || live.d || "",
+          ...live.d && live.t && live.d !== live.t ? { description: live.d } : {},
+          value: sec ? "(hidden: secure field)" : live.v,
+          ...live.help ? { help: live.help } : {},
+          enabled: live.e,
+          focused: !!live.f,
+          children: live.n,
+          at: [cx, cy],
+          size: [Math.round(live.w / g.f), Math.round(live.h / g.f)]
+        }))] };
+      }
       case "hotkey":
         if (a.list || !a.name) return { content: [text(`native shortcuts (${platformOf(a)}) \u2014 {action:"hotkey", name}:
 ${hotkeyCatalog(platformOf(a))}`)] };
@@ -2984,6 +3329,7 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       }
     }
     await frontGuard(a);
+    await preflightGate(a, g);
     switch (a.action) {
       // 0.11.0: macOS native automation — scripts and the user's own Shortcuts instead of driving the UI (guarded + audited like any action)
       case "osa":
@@ -3357,20 +3703,25 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
       } catch {
       }
     },
-    async handle(a0) {
+    /** opts.strictRead (0.15, the NexusSense verbs): a READ-ONLY action is refused while the agent is stopped, exactly like a mutating one; opts.verb is recorded in the audit row. Default: unchanged. */
+    async handle(a0, opts) {
       const t0 = Date.now();
       const argNotes = [];
       const a = normalizeArgs(a0, argNotes);
+      if (a._bind) a._pre = {};
+      const bound = () => a._bind ? { state_id: a._bind.state_id, ...a._bind.state_id_given ? { state_id_given: a._bind.state_id_given } : {}, ref: a._bind.ref, ...typeof a._bind.acts === "number" ? { acts: a._bind.acts } : {}, preflight: summarizePreflight(a._pre), ...a._pre?.out ? { preflight_checks: a._pre.out } : {} } : {};
       const base = () => ({
         action: a.action,
         ms: Date.now() - t0,
         coordinate: a.coordinate,
         key: a.action === "key" ? a.text : void 0,
-        chars: (a.action === "type" || a.action === "fill_field" || a.action === "set_value" || a.action === "guest_set_value") && typeof a.text === "string" ? a.text.length : void 0,
+        ...bound(),
+        chars: (a.action === "type" || a.action === "fill_field" || a.action === "set_value" || a.action === "guest_set_value") && typeof a.text === "string" ? a.text.length : a.action === "verb_refuse" && Number.isFinite(a.chars) ? a.chars : void 0,
         via: a.action === "type" || a.action === "fill_field" ? a.type_via ?? (a.char_delay_ms ? `keys+${a.char_delay_ms}ms` : "keys") : void 0,
         app: a.app,
         window: a.window,
-        shot: a.screenshot ?? void 0
+        shot: a.screenshot ?? void 0,
+        ...opts?.verb ? { verb: opts.verb } : {}
       });
       if (W.on && !READ_ONLY_ACTIONS.test(a.action) && !a.list && Date.now() - W.lastPollAt > 300 && process.env.NEXUS_BROWSER_DESKTOP_WATCH_PREPOLL !== "0")
         await pollSerial().catch(() => {
@@ -3390,18 +3741,20 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
       };
       let dlg = [];
       try {
-        if (!/^(stats|lease|macro|bus|info|guest_.*)$/.test(a.action) && !(a.action === "app" && a.op !== "run") && !a.list) dlg = await openDialogs();
+        if (!/^(stats|lease|macro|bus|info|verb_gate|verb_refuse|guest_.*)$/.test(a.action) && !(a.action === "app" && a.op !== "run") && !a.list) dlg = await openDialogs();
         if (dlg.length && !READ_ONLY_ACTIONS.test(a.action)) {
           const m = `${a.action} not performed: ${dialogMessage(dlg, true)}`;
           audit({ ...base(), ok: false, err_class: "dialog_open", error: m.slice(0, 300), dialog: dlg.map((d) => d.proc) });
           return noteArgs(await decorate({ content: [{ type: "text", text: `desktop ${a.action} failed: ${m}` }], isError: true }));
         }
+        if (opts?.strictRead && READ_ONLY_ACTIONS.test(a.action)) await guard(true);
         const r = await act(a);
+        if (a._pre?.out && !r.isError) r.content = [...r.content, { type: "text", text: `preflight: ${JSON.stringify(a._pre.out)}` }];
         if (!r.isError) {
           const trip = await runawayAfter(a).catch(() => null);
           if (trip) r.content = [...r.content, { type: "text", text: trip }];
         }
-        if (a.action !== "stats") audit({ ...base(), ok: !r.isError });
+        if (a.action !== "stats" && !(a.action === "verb_gate" && !r.isError)) audit({ ...base(), ok: !r.isError });
         if (dlg.length) r.content = [...r.content, { type: "text", text: `NOTE: ${dialogMessage(dlg, false)}` }];
         return noteArgs(await decorate(r));
       } catch (e) {
@@ -3584,6 +3937,7 @@ var SHAPE = {
   settle_until_change: z.boolean().optional().describe('after a mutating action, poll the front window + a cheap screenshot hash until it differs from before the action (or settle_ms runs out), then screenshot; the result says "settled: changed" or "settled: timeout". Use when the first screenshot after a click shows the previous state. Default off.')
 };
 var DESKTOP_PARAMS = Object.keys(SHAPE);
+var INTERNAL_PARAMS = ["windows_too", "win_id", "_bind", "chars"];
 var ARG_ALIASES = {
   pressEnter: "press_enter",
   pressReturn: "press_enter",
@@ -3603,7 +3957,7 @@ var ARG_ALIASES = {
 };
 function normalizeArgs(a, notes) {
   if (!a || typeof a !== "object") return a;
-  const known = new Set(DESKTOP_PARAMS);
+  const known = /* @__PURE__ */ new Set([...DESKTOP_PARAMS, ...INTERNAL_PARAMS]);
   const out = {};
   for (const [k, v] of Object.entries(a)) {
     if (known.has(k)) {
@@ -3621,10 +3975,10 @@ function normalizeArgs(a, notes) {
   }
   return out;
 }
-function registerDesktopTool(server, home) {
+function registerDesktopTool(server, home, opts = {}) {
   const mode = desktopMode();
   if (!mode) return null;
-  const d = createDesktop({ mode, home });
+  const d = createDesktop({ mode, home, ...typeof opts.preflight === "boolean" ? { preflight: opts.preflight } : {} });
   registerServer(d.sharedStopFile, { version: VERSION, home, script: String(process.argv[1] ?? "") });
   const reg = server.tool("desktop", DESCRIPTION, SHAPE, async (args) => d.handle(args));
   try {
@@ -3660,6 +4014,7 @@ export {
   X11_SLOW_APPS_DEFAULT,
   x11TypeDelay,
   x11Backend,
+  MAC_WINDOW_STACK_JXA,
   macAxWindowRead,
   MAC_HASH_DEFAULT_FORMAT,
   macHashFormats,
@@ -3670,4 +4025,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-2KJXHEWW.js.map
+//# sourceMappingURL=chunk-WGW7AYVG.js.map

@@ -201,6 +201,7 @@ export async function runPermissionsCli(argv: string[], deps?: CliDeps): Promise
   const flags = new Set(argv.slice(1));
   if (flags.has('--help') || flags.has('-h')) {
     console.log(['nexus-desktop doctor [--json] [--dialogs] [--targets App1,App2]   show which macOS permissions are granted (never raises a dialog)',
+      'nexus-desktop doctor --front   read-only report of the front window as the keys-and-text rule reads it (ids with their kind, the windows of the front application, the remembered scan; no window titles; nothing typed or clicked)',
       'nexus-desktop setup-permissions [--yes] [--required-only] [--targets App1,App2]   ask macOS for each missing permission, one dialog at a time (run at the keyboard)'].join('\n'));
     return 0;
   }

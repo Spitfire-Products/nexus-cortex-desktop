@@ -8,7 +8,22 @@ import {
   runDoctor,
   runPermissionsCli,
   runSetupPermissions
-} from "./chunk-D3LOSLSY.js";
+} from "./chunk-WK4PCF4J.js";
+import {
+  VERBS,
+  VERB_BY_NAME,
+  checkVerb,
+  comboFromShortcut,
+  createVerbs,
+  lookOfMemo,
+  parityTable,
+  pickByText,
+  registerVerbTools,
+  verbStatus,
+  verbsEnabled,
+  webKeyToCombo,
+  wheelNotches
+} from "./chunk-KEREDULU.js";
 import {
   AX_INTERACTIVE,
   DESKTOP_PARAMS,
@@ -16,6 +31,7 @@ import {
   GUEST_INTERACTIVE_CLASS,
   GUEST_INTERACTIVE_ROLES,
   MAC_HASH_DEFAULT_FORMAT,
+  MAC_WINDOW_STACK_JXA,
   X11_SLOW_APPS_DEFAULT,
   asLiteral,
   createDesktop,
@@ -42,9 +58,33 @@ import {
   x11TypeDelay,
   xdoKey,
   xwdHash
-} from "./chunk-2KJXHEWW.js";
+} from "./chunk-WGW7AYVG.js";
+import "./chunk-A3ZHNSLA.js";
+import "./chunk-QWO5KP3L.js";
 import "./chunk-45N44FP4.js";
 import "./chunk-CPRI7VOQ.js";
+import {
+  BOUNDS_TOLERANCE_PX,
+  MIN_DOCUMENT_H,
+  MIN_DOCUMENT_W,
+  MIN_ORDINARY_PX,
+  chooseRealWindow,
+  compareWindows,
+  evaluatePreflight,
+  explainFront,
+  idKindFor,
+  idKindOf,
+  notChecked,
+  parseMacWindowStack,
+  pickFront,
+  pickOwner,
+  preflightEnabled,
+  sameWindow,
+  stackToPx,
+  summarizePreflight,
+  tagId,
+  titleHash
+} from "./chunk-HGVXLXW5.js";
 import {
   diffState,
   isDialogWin,
@@ -52,13 +92,11 @@ import {
   regionId,
   stateDelta,
   toDesktopState
-} from "./chunk-FLF4ONSE.js";
+} from "./chunk-CYQRJW6J.js";
 import {
   CAPABILITIES,
   CAPABILITY_TABLE
-} from "./chunk-6E2EHLG5.js";
-import "./chunk-23Q37KDF.js";
-import "./chunk-QWO5KP3L.js";
+} from "./chunk-TIM6X5Y7.js";
 import {
   ACTION_NEEDS,
   AX,
@@ -108,10 +146,10 @@ import {
   triggerAutomationScript,
   windowsRefusalText,
   writeRecord
-} from "./chunk-7VHLKR6G.js";
-import "./chunk-P5DNUXZQ.js";
+} from "./chunk-VMFQSZQF.js";
+import "./chunk-LWX3WYAI.js";
 import "./chunk-BQPZAF37.js";
-import "./chunk-Y6MQZVKC.js";
+import "./chunk-OEKL233X.js";
 import {
   AxWindowsError,
   WINDOW_LIST_INCOMPLETE,
@@ -125,6 +163,7 @@ export {
   AX_INTERACTIVE,
   AxWindowsError,
   BACKEND_CALL_REQS,
+  BOUNDS_TOLERANCE_PX,
   CAPABILITIES,
   CAPABILITY_TABLE,
   DESKTOP_PARAMS,
@@ -134,6 +173,10 @@ export {
   GUEST_INTERACTIVE_ROLES,
   KNOWN_BUNDLE_IDS,
   MAC_HASH_DEFAULT_FORMAT,
+  MAC_WINDOW_STACK_JXA,
+  MIN_DOCUMENT_H,
+  MIN_DOCUMENT_W,
+  MIN_ORDINARY_PX,
   PERM_ALLOWS,
   PERM_LABEL,
   PROBE_JXA,
@@ -147,6 +190,8 @@ export {
   SYSTEM_EVENTS,
   TRIGGER_AX_JXA,
   TRIGGER_SR_JXA,
+  VERBS,
+  VERB_BY_NAME,
   WINDOWS_NOT_PERMITTED,
   WINDOW_LIST_INCOMPLETE,
   X11_SLOW_APPS_DEFAULT,
@@ -156,23 +201,33 @@ export {
   automationTargets,
   automationTargetsFromSource,
   canonicalAppName,
+  checkVerb,
+  chooseRealWindow,
   collectStatus,
+  comboFromShortcut,
+  compareWindows,
   createDesktop,
   createDesktopMCP,
   createPermissionPolicy,
+  createVerbs,
   describeDialogs,
   desktopMode,
   detectHostApp,
   dialogMessage,
   diffState,
+  evaluatePreflight,
+  explainFront,
   fixMojibake,
   fmtEvent,
   formatStatus,
   guestInteractive,
   guestRole,
+  idKindFor,
+  idKindOf,
   isDialogWin,
   isUnattended,
   listWindowsAx,
+  lookOfMemo,
   macAxWindowRead,
   macBackend,
   macDialogCheck,
@@ -183,13 +238,20 @@ export {
   mergeLight,
   normRegion,
   normalizeArgs,
+  notChecked,
   osaHint,
+  parityTable,
   parseCombo,
   parseDialogRows,
+  parseMacWindowStack,
   parseOsaError,
   parseProbeOutput,
   permKey,
   permissionStatus,
+  pickByText,
+  pickFront,
+  pickOwner,
+  preflightEnabled,
   readAxListing,
   readInstalledVersion,
   readRecord,
@@ -199,6 +261,7 @@ export {
   refusalMessage,
   regionId,
   registerDesktopTool,
+  registerVerbTools,
   reqLabel,
   requirementsForAction,
   requirementsForScript,
@@ -208,13 +271,22 @@ export {
   runPermissionsCli,
   runSetupPermissions,
   runShortcuts,
+  sameWindow,
   saveDirs,
   simulatedDialogRows,
+  stackToPx,
   stateDelta,
   stateWord,
   stripShortcutsNoise,
+  summarizePreflight,
+  tagId,
+  titleHash,
   toDesktopState,
   triggerAutomationScript,
+  verbStatus,
+  verbsEnabled,
+  webKeyToCombo,
+  wheelNotches,
   windowListProblems,
   windowsRefusalText,
   writeRecord,

@@ -19,12 +19,12 @@ export type Exec = (cmd: string, args: string[], opts?: { input?: string; timeou
 // the optional file part must contain a non-digit, so a bare `33:36: execution error` (osascript -e) is read as offsets, not as file 33
 const ERR_LINE = /^(?:([^:\n]*[^\d:\n][^:\n]*):)?(?:(\d+):(\d+):|(\d+):) (?:execution )?error: (.*?)(?: \((-?\d+)\))?$/;
 const ERR_BARE = /^(?:execution )?error: (.*?)(?: \((-?\d+)\))?$/;
-// JXA run from a file (m2 0.11.1 bug 1): `<path>.js: execution error: Error: Error: Can't get object. (-1728)` — a file part, no offsets
+// JXA run from a file (field 0.11.1 bug 1): `<path>.js: execution error: Error: Error: Can't get object. (-1728)` — a file part, no offsets
 const ERR_FILE_BARE = /^[^:\n]*[^\d:\n][^:\n]*: (?:execution )?error: (.*?)(?: \((-?\d+)\))?$/;
 /** JXA wraps the message in repeated `Error: ` prefixes; keep one. Never let our temp-file path reach the model. */
 function cleanMsg(m: string): string { return m.replace(/^(?:Error: )+/, 'Error: ').replace(/\S*nexus-desktop-\d+-\d+-[a-z0-9]+\.\w+/g, '<script>').trim(); }
 
-/** What an error number means for the user (permission states from Apple's AE / AX docs, as listed in the m2 report). */
+/** What an error number means for the user (permission states from Apple's AE / AX docs, as listed in the field report). */
 export function osaHint(num?: number): string | undefined {
   switch (num) {
     case -1743: return 'Automation is not allowed for this app: System Settings → Privacy & Security → Automation → allow the terminal to control it.';
@@ -56,7 +56,7 @@ export function parseOsaError(stderr: string): OsaError | null {
   return null;
 }
 
-/** `shortcuts` prints this Obj-C runtime noise on EVERY call (m2 report §A.2) — drop it before reading stderr. */
+/** `shortcuts` prints this Obj-C runtime noise on EVERY call (field report §A.2) — drop it before reading stderr. */
 export function stripShortcutsNoise(stderr: string): string {
   return stderr.split(/\r?\n/).filter((l) => l.trim() && !/Unrecognized attribute string flag/.test(l)).join('\n').trim();
 }
@@ -93,13 +93,13 @@ export async function runShortcuts(exec: Exec, op: 'list' | 'run', name?: string
   const args = ['run', name]; const files: string[] = [];
   if (typeof input === 'string') { const f = tmp('.txt'); fs.writeFileSync(f, input, 'utf8'); files.push(f); args.push('-i', f); }
   // `.txt`, not `.out`: without --output-type the CLI infers the type from the -o EXTENSION and writes nothing for an unknown one,
-  // and prints nothing to stdout when -o is given (m2 measured 11-14, 0.11.2 retest) — plain text is the useful default for an agent
+  // and prints nothing to stdout when -o is given (field measured 11-14, 0.11.2 retest) — plain text is the useful default for an agent
   const outF = tmp('.txt'); files.push(outF); args.push('-o', outF);
   if (opts.outputType) args.push('--output-type', opts.outputType);
   try {
     const r = await exec('shortcuts', args, { timeoutMs: opts.timeoutMs ?? 120000 });
     if (r.code !== 0) return { ok: false, error: stripShortcutsNoise(r.stderr) || `shortcuts run exit ${r.code}` };
-    // without --output-type `shortcuts` leaves the -o file EMPTY and prints to stdout (m2 0.11.1 bug 2) — use stdout then
+    // without --output-type `shortcuts` leaves the -o file EMPTY and prints to stdout (field 0.11.1 bug 2) — use stdout then
     let output = ''; try { output = fs.readFileSync(outF, 'utf8'); } catch { output = ''; }
     if (!output.trim()) output = r.stdout;
     return { ok: true, output: output.replace(/\n$/, '') };

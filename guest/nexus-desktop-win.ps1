@@ -10,7 +10,7 @@
 # merge (owned dialogs such as Save As are not UIA root children), the SetForegroundWindow fallback, and the ASCII-escaping JSON writer. New here: the persistent
 # stdin/stdout protocol, SendInput (mouse, keys, Unicode typing), capture + raw-buffer hash, per-monitor-v2 DPI, elevation / secure-desktop / session detection.
 param([string]$Screen = 'primary')
-$VERSION = '0.14.0'
+$VERSION = '0.15.0'
 $ErrorActionPreference = 'Stop'
 $t0 = Get-Date
 if ($env:NEXUS_DESKTOP_WIN_SCREEN) { $Screen = $env:NEXUS_DESKTOP_WIN_SCREEN }
@@ -83,7 +83,7 @@ public static class NxJ {
 }
 
 public static class NxWin {
-  public const string Version = "0.14.0";
+  public const string Version = "0.15.0";
   public static int OriginX = 0, OriginY = 0, Width = 0, Height = 0;
   public static bool VirtualMode = false;
   public static string Dpi = "unknown";

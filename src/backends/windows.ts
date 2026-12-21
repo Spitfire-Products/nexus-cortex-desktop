@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesktopBackend, TypeOpts } from '../backend.js';
-import type { AxEl, AxTree, DeskState, DeskWin } from '../observe.js';
+import type { AxEl, AxTree, DeskState, DeskWin, StackWin } from '../observe.js';
 import { WIN_PROTOCOL_VERSION, chooseShell, decodeResponse, encodeRequest, formatDoctor, mapHelperError, modFor, parseHelperError, parseWinCombo, planToArgs, shellArgs, splitLines,
   splitTypeText, toAxEl, wheelDelta, type WinDoctor, type WinOk, type WinRequest } from './windows-protocol.js';
 
@@ -116,7 +116,7 @@ export function windowsBackend(apps: string[], o: WindowsBackendOptions = {}): D
   const call = (op: WinRequest['op'], a: Record<string, unknown> = {}, ms?: number) => client.call(op, a, ms);
   const num = (v: unknown) => Number(v) || 0;
   const allowed = (app: string) => apps.some(a => a === app || a.toLowerCase() === app.toLowerCase() || path.win32.basename(a).toLowerCase().replace(/\.exe$/, '') === path.win32.basename(app).toLowerCase().replace(/\.exe$/, ''));
-  const rowOf = (w: any): DeskWin => ({ id: String(w.id), app: String(w.proc ?? '?'), title: String(w.title ?? ''), cls: String(w.cls ?? ''), x: num(w.x), y: num(w.y), w: num(w.w), h: num(w.h) });
+  const rowOf = (w: any): DeskWin => ({ id: String(w.id), app: String(w.proc ?? '?'), title: String(w.title ?? ''), cls: String(w.cls ?? ''), ...(num(w.pid) > 0 ? { pid: num(w.pid) } : {}), x: num(w.x), y: num(w.y), w: num(w.w), h: num(w.h), ...(w.min ? { min: true } : {}) });
   const b: DesktopBackend & { client: WinHelperClient; doctor(): Promise<WinDoctor> } = {
     name: `windows (powershell helper)`,
     client,
@@ -154,12 +154,17 @@ export function windowsBackend(apps: string[], o: WindowsBackendOptions = {}): D
       const r = await call('windows'); const rows = (r.windows as any[]) ?? [];
       return rows.map(w => `${w.id}\t${w.title}\t${num(w.x)},${num(w.y)} ${num(w.w)}x${num(w.h)}\t${w.proc}`).join('\n') || '(no visible windows)';
     },
+    // 0.15 state-bound actions: the `windows` op is EnumWindows, which lists top-level windows from the topmost down (z-order); minimised ones carry `min`. Only visible, non-cloaked windows WITH A TITLE are listed.
+    async windowStack(): Promise<StackWin[]> {
+      const r = await call('windows');
+      return ((r.windows as any[]) ?? []).map(w => ({ id: String(w.id), app: String(w.proc ?? ''), ...(num(w.pid) > 0 ? { pid: num(w.pid) } : {}), title: String(w.title ?? ''), x: num(w.x), y: num(w.y), w: num(w.w), h: num(w.h), ...(w.min ? { min: true } : {}) }));
+    },
     async focus(target, opts) { await call('focus', { target, ...(opts?.title ? { title: opts.title } : {}) }, 10_000); },
     async permissions() { return {}; },   // no macOS-style permissions on Windows (UIPI is checked per input, see mapHelperError)
     async state(): Promise<DeskState> {
       const r = await call('state'); const fg: any = r.fg ?? null;
       const windows = ((r.windows as any[]) ?? []).map(rowOf);
-      return { app: String(fg?.proc ?? ''), window: String(fg?.title ?? ''), fgCls: String(fg?.cls ?? ''), windows, apps: [...new Set(windows.map(w => w.app))], focus: null };
+      return { app: String(fg?.proc ?? ''), window: String(fg?.title ?? ''), fgCls: String(fg?.cls ?? ''), ...(fg?.id !== undefined && fg?.id !== null && String(fg.id) ? { frontId: String(fg.id) } : {}), windows, apps: [...new Set(windows.map(w => w.app))], focus: null };
     },
     async blocked() { const r = await call('blocked'); return (r.blocked as any) ?? null; },
     // No systemDialogs(): its wording is macOS-specific. A blocked desktop (secure desktop / locked or disconnected session) is reported by the helper on every input and capture

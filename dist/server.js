@@ -1,24 +1,26 @@
 #!/usr/bin/env node
 import {
   runGuardsCli
-} from "./chunk-2KPAD4TB.js";
+} from "./chunk-YTMZQZIU.js";
 import {
   createDesktopMCP,
   runPermissionsCli
-} from "./chunk-D3LOSLSY.js";
+} from "./chunk-WK4PCF4J.js";
+import "./chunk-KEREDULU.js";
 import {
   DESKTOP_VERSION
-} from "./chunk-2KJXHEWW.js";
+} from "./chunk-WGW7AYVG.js";
+import "./chunk-A3ZHNSLA.js";
+import "./chunk-QWO5KP3L.js";
 import "./chunk-45N44FP4.js";
 import "./chunk-CPRI7VOQ.js";
-import "./chunk-FLF4ONSE.js";
-import "./chunk-6E2EHLG5.js";
-import "./chunk-23Q37KDF.js";
-import "./chunk-QWO5KP3L.js";
-import "./chunk-7VHLKR6G.js";
-import "./chunk-P5DNUXZQ.js";
+import "./chunk-HGVXLXW5.js";
+import "./chunk-CYQRJW6J.js";
+import "./chunk-TIM6X5Y7.js";
+import "./chunk-VMFQSZQF.js";
+import "./chunk-LWX3WYAI.js";
 import "./chunk-BQPZAF37.js";
-import "./chunk-Y6MQZVKC.js";
+import "./chunk-OEKL233X.js";
 import "./chunk-QX2ZTZWU.js";
 
 // src/stdio-guard.ts
@@ -33,6 +35,8 @@ console.debug = toErr;
 // src/server.ts
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 var argv = process.argv.slice(2);
+if (argv.includes("--verbs")) process.env.NEXUS_DESKTOP_VERBS = "1";
+if (argv.includes("--no-preflight")) process.env.NEXUS_DESKTOP_PREFLIGHT = "off";
 if (argv.includes("--version") || argv.includes("-v") || argv.includes("-V")) {
   process.stdout.write(`nexus-desktop ${DESKTOP_VERSION}
 `, () => process.exit(0));

@@ -51,6 +51,7 @@ export const BACKEND_CALL_REQS: Record<string, (args: any[]) => PermReq[]> = {
   capture: () => [SR],                             // screencapture
   hash: () => [SR],                                // 0.14: screencapture of the region to a raw file (no sips, no PNG)
   frontSig: () => [], frontFrame: () => [], closeWindow: () => [AX], blocked: () => [], close: () => [],
+  windowStack: () => [],                           // 0.15: the public window-server list (CGWindowListCopyWindowInfo): frames and owners need no grant, so no dialog can come from it
   move: () => [AX], click: () => [AX], drag: () => [AX], scroll: () => [AX],   // cliclick / CGEventPost
   type: () => [AX, autoReq(SYSTEM_EVENTS)],        // System Events `keystroke` (paste: pbcopy + System Events key)
   key: () => [AX, autoReq(SYSTEM_EVENTS)],         // System Events `key code` / `keystroke`

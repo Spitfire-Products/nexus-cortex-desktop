@@ -429,7 +429,7 @@ export function validateScript(src: string, o: ValidateOptions): ValidateReport 
           if (o.apps && !o.apps.includes(a.app)) add(ln, 'error', `"${a.app}" is not in the launch allow-list`, `allowed: ${o.apps.join(', ')} (NEXUS_BROWSER_DESKTOP_APPS)`);
           break;
         case 'wait':
-          // macbook D7 T3 (11-12): models write `wait 1500` meaning MILLISECONDS → 30-s clamped waits, runs 10x slower, only a warning.
+          // field D7 T3 (11-12): models write `wait 1500` meaning MILLISECONDS → 30-s clamped waits, runs 10x slower, only a warning.
           if (!Number.isFinite(a.duration) || a.duration < 0) add(ln, 'error', 'wait needs a number of SECONDS');
           else if (a.duration > 60) add(ln, 'error', `wait ${a.duration} — waits are in SECONDS (did you mean ${a.duration / 1000} s?)`, 'use wait 1 or wait 2; wait_window REGEX waits for the real event');
           else if (a.duration > 10) add(ln, 'warn', `wait ${a.duration} s is long — wait_window REGEX waits for the real event`);
