@@ -1,0 +1,34 @@
+name: Windows field run
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src/backends/**', 'guest/**', 'dist/**', 'test/field-windows.*', 'test/windows*', 'test/fake-win-helper.mjs', '.github/workflows/windows-field.yml']
+permissions:
+  contents: read
+jobs:
+  field:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Runtime packages the built files import (peer dependencies; nothing of this package is built here)
+        run: npm install --no-save --no-audit --no-fund --ignore-scripts zod @modelcontextprotocol/sdk
+      - name: The machine
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem; "$($os.Caption) $($os.Version)"
+          "session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId)  interactive: $([Environment]::UserInteractive)"
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "resolution not changed: $($_.Exception.Message)" }
+          Add-Type -AssemblyName System.Windows.Forms; "screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+      - name: Unit tests against the protocol fake (now with the real PowerShell parser)
+        run: node test/windows.mjs
+      - name: Field kit on the real desktop
+        run: node test/field-windows.mjs --json
