@@ -141,7 +141,8 @@ const text = r => r.content.filter(c => c.type === 'text').map(c => c.text).join
 { const b = windowsBackend([], { spawnHelper: sp({ FAKE_START_MS: '1500' }), startTimeoutMs: 200 }); let msg = ''; try { await b.size(); } catch (e) { msg = e.message; } ok(/did not become ready within/.test(msg), 'process: a helper that never says ready times out with its stderr'); await b.close(); }
 { const b = windowsBackend([], { spawnHelper: () => ({ cmd: 'definitely-not-a-shell-xyz', args: [] }) }); let msg = ''; try { await b.size(); } catch (e) { msg = e.message; } ok(/cannot start the Windows helper/.test(msg) && /not found/.test(msg), 'process: a missing shell is a clear error'); await b.close(); }
 { const { b, d } = mk(); const outs = await Promise.all(Array.from({ length: 12 }, (_, i) => b.cursor().then(c => c.x + i - i))); ok(outs.length === 12 && outs.every(x => x === 640), 'process: 12 concurrent requests are serialised and each gets ITS answer'); await d.close(); }
-ok(throws(() => windowsBackend(['x']), /Windows only/), 'backend: refuses to start on a non-Windows host without a spawn override');
+if (process.platform === 'win32') console.log('SKIP backend: refuses to start on a non-Windows host (this host is Windows)');
+else ok(throws(() => windowsBackend(['x']), /Windows only/), 'backend: refuses to start on a non-Windows host without a spawn override');
 
 // the step interpreter + the tool end to end on the fake
 { const log = path.join(tmpHome('wr'), 'req.log'); const { d } = mk({ FAKE_LOG: log });
