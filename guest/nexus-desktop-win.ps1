@@ -133,6 +133,9 @@ public static class NxWin {
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT val, int size);
     [DllImport("wtsapi32.dll")] public static extern bool WTSQuerySessionInformation(IntPtr server, uint sid, int cls, out IntPtr buf, out int len);
     [DllImport("wtsapi32.dll")] public static extern void WTSFreeMemory(IntPtr p);
+    [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("gdi32.dll", SetLastError = true)] public static extern bool BitBlt(IntPtr dst, int dx, int dy, int w, int h, IntPtr src, int sx, int sy, int rop);
   }
 
   public sealed class WinRow { public IntPtr H; public string Title, Cls, Proc; public uint Pid; public int X, Y, W, Hh; public bool Min; }
@@ -223,8 +226,20 @@ public static class NxWin {
     if (has) { sx = OriginX + x1; sy = OriginY + y1; sw = x2 - x1; sh = y2 - y1; }
     if (sw <= 0 || sh <= 0) throw new NxError("bad_request", "empty capture region");
   }
+  // Screen -> bitmap with BitBlt. Not Graphics.CopyFromScreen: .NET Framework validates its CopyPixelOperation argument and rejects SourceCopy | CaptureBlt
+  // (CaptureBlt is what includes layered windows), so the raster operation is passed to GDI directly.
+  const int SRCCOPY = 0x00CC0020, CAPTUREBLT = 0x40000000;
   static void Grab(Bitmap bmp, int sx, int sy, int sw, int sh) {
-    using (Graphics g = Graphics.FromImage(bmp)) { g.CopyFromScreen(sx, sy, 0, 0, new Size(sw, sh), CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt); }
+    IntPtr screen = U.GetDC(IntPtr.Zero);
+    if (screen == IntPtr.Zero) throw new NxError("capture_failed", "screen capture failed: no screen device context (error " + Marshal.GetLastWin32Error() + ")");
+    try {
+      using (Graphics g = Graphics.FromImage(bmp)) {
+        IntPtr dst = g.GetHdc();
+        try {
+          if (!U.BitBlt(dst, 0, 0, sw, sh, screen, sx, sy, SRCCOPY | CAPTUREBLT)) throw new NxError("capture_failed", "screen capture failed: BitBlt (error " + Marshal.GetLastWin32Error() + ")");
+        } finally { g.ReleaseHdc(dst); }
+      }
+    } finally { U.ReleaseDC(IntPtr.Zero, screen); }
   }
   public static string Capture(int w, int h, bool has, int x1, int y1, int x2, int y2) {
     int sx, sy, sw, sh; Region(has, x1, y1, x2, y2, out sx, out sy, out sw, out sh);
@@ -329,6 +344,7 @@ public static class NxWin {
   }
   /// mods held while one key is tapped. vk == 0 && ch != "" : resolve the character through VkKeyScan for the ACTIVE layout, else send it as a Unicode character
   public static string KeyCombo(int[] mods, bool[] modsExt, int vk, bool ext, string ch) {
+    if (mods == null) mods = new int[0];
     GuardInput();
     int key = vk; List<int> extraMods = new List<int>();
     if (key == 0 && !string.IsNullOrEmpty(ch)) {
@@ -558,6 +574,7 @@ public static class NxUia {
     return e;
   }
   public static string Act(string title, string app, int[] path, string act, string value) {
+    if (path == null) path = new int[0];
     System.Windows.Automation.AutomationElement win = WindowEl(title, app);
     System.Windows.Automation.AutomationElement e = Resolve(win, path);
     string how = "";
@@ -606,16 +623,33 @@ $shellKind = 'Windows PowerShell'; if ($PSVersionTable.PSEdition -eq 'Core') { $
 $psVer = $PSVersionTable.PSVersion.ToString()
 $init = [NxWin]::Init(($Screen -eq 'virtual'), $dpiMode)
 
-function ErrBody($e) {
+# Diagnostics for an UNEXPECTED error (no code of our own): the exception type, the method on top of its stack (and the topmost method of this helper when
+# that is a different one) and the line of this script. Type and method names only, never a value or a path.
+function Diag($x, $line) {
+  try {
+    $top = ''; $ours = ''
+    foreach ($f in (([string]$x.StackTrace) -split "`n")) {
+      if ($f -match '^\s*\S+\s+([^\s\(]+)\(') { $n = $matches[1]; if (-not $top) { $top = $n }; if (-not $ours -and $n -match '^Nx') { $ours = $n } }
+    }
+    $d = $x.GetType().FullName
+    if ($top) { $d += ' at ' + $top }
+    if ($ours -and $ours -ne $top) { $d += ' < ' + $ours }
+    if ($line) { $d += '; helper line ' + $line }
+    return ' [diag: ' + $d + ']'
+  } catch { return '' }
+}
+function ErrBody($e, $line) {
   $x = $e; while ($x.InnerException -ne $null) { $x = $x.InnerException }
   $m = [string]$x.Message; $code = 'exception'
   $i = $m.IndexOf('|')
   if ($i -gt 0 -and $i -lt 24) { $code = $m.Substring(0, $i); $m = $m.Substring($i + 1) }
+  if ($code -eq 'exception') { $m += (Diag $x $line) }
   return ('"ok":false,"error":' + [NxJ]::S($m) + ',"code":' + [NxJ]::S($code))
 }
 function I($v) { if ($v -eq $null) { return 0 } return [int]$v }
-function Ints($v) { if ($v -eq $null) { return (New-Object 'int[]' 0) } return [int[]]@($v) }
-function Bools($v) { if ($v -eq $null) { return (New-Object 'bool[]' 0) } return [bool[]]@($v) }
+# The leading comma matters: without it PowerShell unrolls the array a function returns, so an EMPTY array arrives at the C# method as null (a key with no modifier).
+function Ints($v) { if ($null -eq $v) { return ,([int[]]@()) } return ,([int[]]@($v)) }
+function Bools($v) { if ($null -eq $v) { return ,([bool[]]@()) } return ,([bool[]]@($v)) }
 function S($v) { if ($v -eq $null) { return '' } return [string]$v }
 
 function Dispatch($r) {
@@ -669,7 +703,7 @@ while ($true) {
     $body = Dispatch $req
     $out = '{"id":' + $id + ',"ok":true' + $(if ($body) { ',' + $body } else { '' }) + '}'
   } catch {
-    $out = '{"id":' + $id + ',' + (ErrBody $_.Exception) + '}'
+    $out = '{"id":' + $id + ',' + (ErrBody $_.Exception $_.InvocationInfo.ScriptLineNumber) + '}'
   }
   [Console]::Out.WriteLine($out)
   [Console]::Out.Flush()

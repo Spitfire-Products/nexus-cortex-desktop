@@ -55,6 +55,8 @@ $ta = New-Object System.Windows.Forms.TextBox; $ta.Name = 'txtArea'; $ta.Multili
 $taTimer = New-Object System.Windows.Forms.Timer; $taTimer.Interval = 150
 $taTimer.Add_Tick({ $taTimer.Stop(); $script:S.typed = $ta.Text; Save-State })
 $ta.Add_TextChanged({ $taTimer.Stop(); $taTimer.Start() })
+# Ctrl+A in a multi-line WinForms text box depends on the .NET quirk mode of the host and the Windows version: select all here, so the kit's clear step is the same everywhere.
+$ta.Add_KeyDown({ param($sender, $e) if ($e.Control -and $e.KeyCode -eq [System.Windows.Forms.Keys]::A) { $sender.SelectAll(); $e.SuppressKeyPress = $true } })
 $grid = @()
 for ($i = 0; $i -lt 20; $i++) {
   $b = New-Object System.Windows.Forms.Button; $b.Name = 'btn' + ($i + 1); $b.Text = 'b' + ($i + 1)

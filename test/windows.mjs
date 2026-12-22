@@ -72,8 +72,10 @@ ok(P.formatDoctor({ shell: 'Windows PowerShell', powershell: '5.1', clr: '4.0', 
   ok(ps.includes(`$VERSION = '${pkg.version}'`) && ps.includes(`public const string Version = "${pkg.version}"`), `helper: version matches package.json (${pkg.version})`);
   const ops = [...ps.matchAll(/^\s+'([a-z_]+)'\s+\{/gm)].map(m => m[1]); const missing = P.WIN_OPS.filter(o => o !== 'exit' && o !== 'init' && !ops.includes(o)); ok(missing.length === 0, `helper: every protocol op is dispatched (${missing.join(',') || 'all ' + ops.length}) `);
   ok(ps.indexOf("Add-Type -AssemblyName System.Windows.Forms") > ps.indexOf('[NxDpi]::Set()'), 'helper: DPI awareness is set BEFORE System.Windows.Forms / System.Drawing are loaded');
-  ok(/KEYEVENTF_UNICODE/.test(ps) && /SendInput/.test(ps) && /CopyFromScreen/.test(ps) && /AttachThreadInput/.test(ps) && /OpenInputDesktop/.test(ps) && /TokenIsElevated/.test(ps) && /TryGetCurrentPattern/.test(ps) && /SetProcessDpiAwarenessContext/.test(ps) && /Clipboard\.SetText/.test(ps), 'helper: SendInput + Unicode typing, capture, focus workaround, secure-desktop + elevation detection, UI Automation patterns, DPI context, clipboard');
-  ok(!/ConvertTo-Json/.test(ps), 'helper: hand-written JSON out (no ConvertTo-Json: PowerShell 5.1 ConvertTo-Json is slow and mangles depth)');
+  ok(/KEYEVENTF_UNICODE/.test(ps) && /SendInput/.test(ps) && /BitBlt\(/.test(ps) &&/AttachThreadInput/.test(ps) && /OpenInputDesktop/.test(ps) && /TokenIsElevated/.test(ps) && /TryGetCurrentPattern/.test(ps) && /SetProcessDpiAwarenessContext/.test(ps) && /Clipboard\.SetText/.test(ps), 'helper: SendInput + Unicode typing, capture, focus workaround, secure-desktop + elevation detection, UI Automation patterns, DPI context, clipboard');
+  ok(/SRCCOPY \| CAPTUREBLT/.test(ps) && !/\.CopyFromScreen\(/.test(ps), 'helper: capture is BitBlt with SRCCOPY | CAPTUREBLT, not Graphics.CopyFromScreen (.NET Framework rejects the combined value)');
+  ok(/^function Ints\(\$v\) \{.*return ,\(.*return ,\(.*\}\r?$/m.test(ps) && /^function Bools\(\$v\) \{.*return ,\(.*return ,\(.*\}\r?$/m.test(ps) && /if \(mods == null\) mods = new int\[0\];/.test(ps), 'helper: an empty JSON array reaches the C# method as an empty array, not null (the functions return it with a leading comma)');
+  ok(!/ConvertTo-Json/.test(ps),'helper: hand-written JSON out (no ConvertTo-Json: PowerShell 5.1 ConvertTo-Json is slow and mangles depth)');
   ok(!/\$"|\bnameof\(|=>\s*[{(a-z]/.test(ps.split("$core = @'")[1] ?? ''), 'helper: no C# 6+ syntax in the compiled source (string interpolation, nameof, lambdas)');
   const pw = process.env.NEXUS_TEST_PWSH || (() => { try { execFileSync(process.platform === 'win32' ? 'where' : 'which', ['pwsh'], { stdio: 'ignore' }); return 'pwsh'; } catch { return ''; } })();
   if (pw) { const tmp = path.join(os.tmpdir(), `nx-parse-${process.pid}.ps1`);
@@ -85,6 +87,46 @@ ok(P.formatDoctor({ shell: 'Windows PowerShell', powershell: '5.1', clr: '4.0', 
     fs.writeFileSync(path.join(cd, 'nxcore.cs'), blocks[1] ?? ''); fs.writeFileSync(path.join(cd, 'nxuia.cs'), blocks[2] ?? '');
     let o2 = ''; try { o2 = execFileSync(pw, ['-NoProfile', '-File', path.join(here, 'windows-csharp-compile.ps1'), cd], { env: { ...process.env, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1' }, timeout: 120000 }).toString(); } catch (e) { o2 = String(e.stdout ?? e.message); }
     fs.rmSync(cd, { recursive: true, force: true }); ok(blocks.length === 3 && /COMPILE_OK/.test(o2), `helper: the C# compiles at /langversion:5 against stubs (${/COMPILE_OK/.test(o2) ? 'syntax + System.Drawing / Marshal / Process signatures; UIA + Forms types are STUBS' : o2.slice(0, 300)})`); }
+  // the helper's OWN request handling in a real PowerShell, with stub types for NxWin / NxUia (nothing touches the desktop): what arrives at the C# methods, and what an unexpected error says.
+  // On Windows this runs in Windows PowerShell 5.1, the host the helper really uses; the protocol fake cannot show PowerShell's argument conversion.
+  const host = process.platform === 'win32' ? 'powershell.exe' : pw;
+  if (host) { const tmp = path.join(os.tmpdir(), `nx-args-${process.pid}.ps1`);
+    fs.writeFileSync(tmp, [
+      "$ErrorActionPreference = 'Stop'",
+      '$t = $null; $e = $null; $ast = [System.Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$t, [ref]$e)',
+      '$want = @("ErrBody", "Diag", "I", "Ints", "Bools", "S", "Dispatch")',
+      '$fns = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)',
+      'foreach ($f in $fns) { if ($want -contains $f.Name) { Invoke-Expression $f.Extent.Text } }',
+      "Add-Type -TypeDefinition @'",
+      'using System;',
+      'using System.Runtime.CompilerServices;',
+      'public static class NxJ { public static string S(string s) { return "[" + s + "]"; } }',
+      'public static class NxWin {',
+      '  static string L(Array a) { if (a == null) return "null"; string s = ""; foreach (object o in a) s += (s.Length > 0 ? "," : "") + o.ToString(); return "(" + s + ")"; }',
+      '  public static string KeyCombo(int[] mods, bool[] modsExt, int vk, bool ext, string ch) { return "key" + L(mods) + L(modsExt) + vk; }',
+      '  public static string Paste(string text, int[] mods, bool[] modsExt, int vk, bool ext) { return "paste" + L(mods) + L(modsExt) + vk; }',
+      '  [MethodImpl(MethodImplOptions.NoInlining)] public static string Boom() { int[] a = null; return a.Length.ToString(); }',
+      '}',
+      'public static class NxUia { public static string Act(string w, string a, int[] path, string act, string v) { return "act" + (path == null ? "null" : path.Length.ToString()); } }',
+      "'@",
+      '$uiaOk = $true',
+      'function Invoke-Case($json) { Dispatch ($json | ConvertFrom-Json) }',
+      '$got = @(',
+      `  (Invoke-Case '{"op":"key","mods":[],"modsExt":[],"vk":9,"ext":false}'),`,
+      `  (Invoke-Case '{"op":"key","mods":[17],"modsExt":[false],"vk":65,"ext":false}'),`,
+      `  (Invoke-Case '{"op":"key","mods":[17,16],"modsExt":[false,false],"vk":27,"ext":false}'),`,
+      `  (Invoke-Case '{"op":"paste","text":"x","mods":[17],"modsExt":[false],"vk":86,"ext":false}'),`,
+      `  (Invoke-Case '{"op":"ui_act","window":"w","app":"a","path":[],"act":"get"}'),`,
+      `  (Invoke-Case '{"op":"ui_act","window":"w","app":"a","path":[3],"act":"get"}')`,
+      ')',
+      "'ARGS ' + ($got -join ';')",
+      "try { [void][NxWin]::Boom() } catch { 'ERR ' + (ErrBody $_.Exception $_.InvocationInfo.ScriptLineNumber) }",
+      "try { throw 'bad_request|unknown op x' } catch { 'CODED ' + (ErrBody $_.Exception $_.InvocationInfo.ScriptLineNumber) }",
+    ].join('\n'));
+    let o3 = ''; try { o3 = execFileSync(host, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmp, path.join(here, '../guest/nexus-desktop-win.ps1')], { env: { ...process.env, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1' }, timeout: 120000 }).toString(); } catch (e) { o3 = `${e.stdout ?? ''}${e.stderr ?? e.message}`; } fs.rmSync(tmp, { force: true });
+    const want = 'ARGS key()()9;key(17)(False)65;key(17,16)(False,False)27;paste(17)(False)86;act0;act1';
+    ok(o3.includes(want), `helper: key / paste / ui_act requests reach the C# methods with real arrays, also when empty (${host})${o3.includes(want) ? '' : ' — ' + o3.slice(0, 400)}`);
+    ok(/ERR .*\[diag: System\.NullReferenceException at NxWin\.Boom; helper line \d+\]\],"code":\[exception\]/.test(o3) && /CODED .*"error":\[unknown op x\],"code":\[bad_request\]/.test(o3), `helper: an unexpected error names its type and the method on top of the stack; a coded error is left as it is${/diag:/.test(o3) ? '' : ' — ' + o3.slice(0, 400)}`); }
   if (!pw) console.log('SKIP helper: PowerShell parser check (no pwsh on this machine: set NEXUS_TEST_PWSH). The C# inside was compiled against stubs by hand in the 0.14 build notes; nothing here proves it compiles on Windows.'); }
 
 // ── the backend against the protocol fake ──

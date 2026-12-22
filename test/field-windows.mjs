@@ -18,23 +18,40 @@ if (process.platform !== 'win32') { console.log('field-windows: this kit runs on
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { createDesktop } = await import(new URL('../dist/desktop.js', import.meta.url).href);
 const wantJson = process.argv.includes('--json');
+// The failsafe check below trips the stop machinery ON PURPOSE. By default every desktop also writes the per-user stop file under the user profile, which would leave the
+// machine stopped after the run and stop the rest of this run; so the kit's desktops use only the stop file of their own temp home. The person's per-user stop file is
+// still honoured here, READ ONLY: if it exists (or appears during the run) the kit does nothing more.
+const envStop = process.env.NEXUS_DESKTOP_STOP_FILE;
+const personStopFile = envStop && envStop !== 'home' ? envStop : path.join(os.homedir(), '.nexus-cortex', 'DESKTOP_STOP');
+const personStopped = () => { try { const m = /expires=(\S+)/.exec(fs.readFileSync(personStopFile, 'utf8')); return !(m && Date.parse(m[1]) < Date.now()); } catch { return false; } };
+if (personStopped()) { console.log(`field-windows: NOT STARTED: the stop file exists (${personStopFile}), so desktop control is stopped. Delete it to run the kit (the 0.15.0 kit left this file behind after its failsafe check). Nothing was done.`); process.exit(3); }
+process.env.NEXUS_DESKTOP_STOP_FILE = 'home';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nx-field-'));
 const home = path.join(dir, 'home'); fs.mkdirSync(home);
 const results = []; const sleep = ms => new Promise(r => setTimeout(r, ms));
 let form = null, d = null; const closeNotepad = [];
 
+// A task that fails half way can leave its dialog or a menu open, which would fail the later tasks for the wrong reason: close them (Escape, only into our own windows).
+async function recover() {
+  if (!form || !d || personStopped()) return;
+  try {
+    const w = T(await d.handle({ action: 'windows' }));
+    for (const title of ['Export summary', 'Open field data']) if (w.includes(`\t${title}\t`)) { await d.handle({ action: 'focus_window', window: title, screenshot: false }); await d.handle({ action: 'key', text: 'Escape', expect_front: title, screenshot: false }); await sleep(300); }
+    await d.handle({ action: 'focus_window', window: 'Nexus Field Form', screenshot: false }); await d.handle({ action: 'key', text: 'Escape', expect_front: 'Nexus Field Form', screenshot: false });
+  } catch { /* best effort */ }
+}
 async function check(name, fn) {
   const t = Date.now();
-  try { const note = await fn(); results.push({ name, status: 'PASS', ms: Date.now() - t, note: note ?? '' }); console.log(`PASS ${name} (${Date.now() - t} ms)${note ? ` - ${note}` : ''}`); }
-  catch (e) { const skip = e && e.skip; results.push({ name, status: skip ? 'SKIP' : 'FAIL', ms: Date.now() - t, note: String(e?.message ?? e).slice(0, 300) }); console.log(`${skip ? 'SKIP' : 'FAIL'} ${name} (${Date.now() - t} ms) - ${String(e?.message ?? e).slice(0, 300)}`); }
+  try { if (personStopped()) throw new Error(`not run: the stop file exists (${personStopFile})`); const note = await fn(); results.push({ name, status: 'PASS', ms: Date.now() - t, note: note ?? '' }); console.log(`PASS ${name} (${Date.now() - t} ms)${note ? ` - ${note}` : ''}`); }
+  catch (e) { const skip = e && e.skip, ms = Date.now() - t, msg = String(e?.message ?? e).replace(/\r/g, '').slice(0, 600); results.push({ name, status: skip ? 'SKIP' : 'FAIL', ms, note: msg }); console.log(`${skip ? 'SKIP' : 'FAIL'} ${name} (${ms} ms) - ${msg}`); if (!skip) await recover(); }
 }
 const must = (c, m) => { if (!c) throw new Error(m); };
 const skip = m => { throw Object.assign(new Error(m), { skip: true }); };
 const T = r => (r.content ?? []).filter(c => c.type === 'text').map(c => c.text).join('\n');
-const act = async a => { const r = await d.handle(a); if (r.isError) throw new Error(T(r).slice(0, 300)); return r; };
+const act = async a => { const r = await d.handle(a); if (r.isError) throw new Error(T(r).slice(0, 600)); return r; };
 const state = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')); } catch { return null; } };
 const waitState = async (pred, ms = 6000) => { const t = Date.now(); while (Date.now() - t < ms) { const s = state(); if (s && pred(s)) return s; await sleep(100); } return state(); };
-let F = 1;   // screen px per screenshot px (info.scale)
+let F = 1, shotSize = null;   // screen px per screenshot px (info.scale), and the screenshot size info reports
 const rect = k => state().layout[k];
 const pt = (k, fx = 0.5, fy = 0.5) => { const [x, y, w, h] = rect(k); return [Math.round((x + w * fx) / F), Math.round((y + h * fy) / F)]; };
 const reg = k => { const [x, y, w, h] = rect(k); return [Math.round(x / F), Math.round(y / F), Math.round((x + w) / F), Math.round((y + h) / F)]; };
@@ -46,8 +63,8 @@ try {
   const doc = results.doctor ?? {};
   await check('doctor: per-monitor-v2 DPI awareness (coordinates are physical pixels)', async () => { must(doc.dpi === 'per-monitor-v2', `DPI mode is ${doc.dpi}: on a scaled display clicks may land off target`); });
   await check('doctor: the session can take input (console or connected RDP, not locked)', async () => { must(!doc.blocked, `blocked: ${doc.blocked}`); });
-  await check('info: screen size, screenshot scale, failsafe = top-left of the primary monitor', async () => { const i = JSON.parse(T(await act({ action: 'info' })).split('\n')[0]); F = i.scale; must(i.failsafe_corner === 'tl' && i.screen_points[0] > 0, JSON.stringify(i)); return `${i.screen_points.join('x')} -> ${i.screenshot.join('x')} (scale ${i.scale})`; });
-  await check('screenshot returns a PNG of the expected size', async () => { const r = await act({ action: 'screenshot' }); const im = r.content.find(c => c.type === 'image'); const b = Buffer.from(im.data, 'base64'); must(b.subarray(1, 4).toString() === 'PNG', 'not a PNG'); return `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}, ${b.length} bytes`; });
+  await check('info: screen size, screenshot scale, failsafe = top-left of the primary monitor', async () => { const i = JSON.parse(T(await act({ action: 'info' })).split('\n')[0]); F = i.scale; shotSize = i.screenshot; must(i.failsafe_corner === 'tl' && i.screen_points[0] > 0, JSON.stringify(i)); return `${i.screen_points.join('x')} -> ${i.screenshot.join('x')} (scale ${i.scale})`; });
+  await check('screenshot returns a PNG of the expected size', async () => { const r = await act({ action: 'screenshot' }); const im = r.content.find(c => c.type === 'image'); const b = Buffer.from(im.data, 'base64'); must(b.subarray(1, 4).toString() === 'PNG', 'not a PNG'); must(!shotSize || (b.readUInt32BE(16) === shotSize[0] && b.readUInt32BE(20) === shotSize[1]), `size ${b.readUInt32BE(16)}x${b.readUInt32BE(20)}, expected ${shotSize?.join('x')}`); return`${b.readUInt32BE(16)}x${b.readUInt32BE(20)}, ${b.length} bytes`; });
 
   // ---- the test form
   form = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(here, 'field-windows.ps1'), '-Dir', dir], { stdio: 'ignore', windowsHide: false });
@@ -81,9 +98,14 @@ try {
   await check('UI Automation: toggle a check box (press)', async () => { await act({ action: 'scan', window: 'Nexus Field Form', screenshot: false }); await act({ action: 'press', label: 'Word wrap' }); const st = await waitState(x => x.checked); must(st.checked === true, 'not checked'); });
   await check('UI Automation: set_value on a text box reads back', async () => { await act({ action: 'scan', window: 'Nexus Field Form', screenshot: false }); const r = await d.handle({ action: 'set_value', label: 'txtName', text: 'viaUIA' }); if (r.isError) throw new Error(T(r).slice(0, 200)); });
   await check('run: if / else on a window condition', async () => { const r = await act({ action: 'run', script: 'if window Nexus Field Form\nkey ctrl+Home\nelse\nkey Escape\nend\nreturn text' }); must(/script ok/.test(T(r)), T(r).slice(0, 200)); });
-  await check('failure report: a wait that cannot hold stops at its step with a frame', async () => { const r = await d.handle({ action: 'run', script: 'wait_until window No Such Window At All timeout=600\nkey a', screenshot: false }); must(r.isError && /script STOPPED at line 1/.test(T(r)) && r.content.some(c => c.type === 'image'), T(r).slice(0, 200)); });
+  await check('failure report: a wait that cannot hold stops at its step with a frame', async () => { const r = await d.handle({ action: 'run', script: 'wait_until window No Such Window At All timeout=600\nkey a', screenshot: false }); must(r.isError && /script STOPPED at line 1/.test(T(r)), T(r).slice(0, 300));
+    // the tool drops a failure frame it cannot take without saying why: take one directly so the reason shows
+    if (!r.content.some(c => c.type === 'image')) throw new Error(`the failure report has no frame; a shot now says: ${T(await d.handle({ action: 'shot', scale: 0.5 })).slice(0, 400)}`); });
   await check('failsafe: the stop machinery trips at the top-left of the primary monitor', async () => {
-    const d2 = createDesktop({ mode: 'real', home: path.join(dir, 'home2'), apps: [], maxWidth: 1280 }); try { await d2.backend.move({ x: 0, y: 0 }); const r = await d2.handle({ action: 'key', text: 'ctrl+Home', screenshot: false }); must(r.isError && /FAILSAFE/.test(T(r)), T(r).slice(0, 200)); } finally { await d2.close(); } });
+    const d2 = createDesktop({ mode: 'real', home: path.join(dir, 'home2'), apps: [], maxWidth: 1280 });
+    try { await d2.backend.move({ x: 0, y: 0 }); const r = await d2.handle({ action: 'key', text: 'ctrl+Home', screenshot: false }); must(r.isError && /FAILSAFE/.test(T(r)), T(r).slice(0, 200)); }
+    // the pointer is still ON the failsafe spot: move it to the middle, or the next action of the main desktop trips its failsafe too
+    finally { try { const s = await d2.backend.size(); await d2.backend.move({ x: Math.round(s.w / 2), y: Math.round(s.h / 2) }); } finally { await d2.close(); } } });
 
   // ---- Notepad
   const before = new Set(T(await act({ action: 'windows' })).split('\n').filter(l => /Notepad/.test(l)).map(l => l.split('\t')[0]));
@@ -94,8 +116,9 @@ try {
 
   await check('MANUAL (not automatic): lock the screen (Win+L) or raise a UAC prompt, then run `node dist\\server.js doctor`; it must report BLOCKED', async () => skip('manual step: see README, Windows field test'));
 } finally {
-  try { for (const id of closeNotepad) { await d?.handle({ action: 'focus_window', window: id, screenshot: false }); await d?.handle({ action: 'key', text: 'alt+F4', screenshot: false }); await sleep(700);
-      const w = T(await d.handle({ action: 'windows' })); if (/\tNotepad\t/.test(w)) await d.handle({ action: 'key', text: 'n', screenshot: false }); } } catch { /* best effort */ }
+  try { if (!personStopped()) for (const id of closeNotepad) { await d?.handle({ action: 'focus_window', window: id, screenshot: false }); await d?.handle({ action: 'key', text: 'alt+F4', screenshot: false }); await sleep(700);
+      // the "save changes?" prompt is a window titled just Notepad: name it, or the front-window guard refuses the n (the front window changed)
+      const w = T(await d.handle({ action: 'windows' })); if (/\tNotepad\t/.test(w)) await d.handle({ action: 'key', text: 'n', expect_front: '\u2014 Notepad$', screenshot: false }); } } catch { /* best effort */ }
   try { form?.kill(); } catch { /* gone */ }
   try { execFileSync('taskkill', ['/PID', String(form?.pid ?? 0), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ }
   try { await d?.close(); } catch { /* best effort */ }
