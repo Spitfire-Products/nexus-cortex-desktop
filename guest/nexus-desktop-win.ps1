@@ -117,6 +117,12 @@ public static class NxWin {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, StringBuilder l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
@@ -407,8 +413,11 @@ public static class NxWin {
     return sb.ToString();
   }
   static Dictionary<uint, string> procNames = new Dictionary<uint, string>();
+  // names are cached for two seconds only: Windows reuses process ids, and this process lives for hours
+  static int procNamesAt = 0;
   static string ProcOf(uint pid) {
     string n;
+    if (unchecked(Environment.TickCount - procNamesAt) > 2000) { procNames.Clear(); procNamesAt = Environment.TickCount; }
     if (procNames.TryGetValue(pid, out n)) return n;
     n = "?"; try { n = Process.GetProcessById((int)pid).ProcessName; } catch (Exception) { }
     procNames[pid] = n; return n;
@@ -494,10 +503,44 @@ public static class NxWin {
     U.PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
     return "\"closed\":true";
   }
+  // ---------- diagnostics: flags, geometry and ids of windows, never a title or any content ----------
+  public static int LaunchedPid = 0;
+  static string Hex(IntPtr h) { return NxJ.S("0x" + h.ToInt64().ToString("x")); }
+  static string Facts(IntPtr h) {
+    if (h == IntPtr.Zero) return "null";
+    uint pid; U.GetWindowThreadProcessId(h, out pid);
+    int cloaked; if (U.DwmGetWindowAttribute(h, 14, out cloaked, 4) != 0) cloaked = -1;
+    RECT rc; U.GetWindowRect(h, out rc);
+    return "{\"id\":" + Hex(h) + ",\"is_window\":" + NxJ.B(U.IsWindow(h)) + ",\"visible\":" + NxJ.B(U.IsWindowVisible(h)) + ",\"cloaked\":" + cloaked + ",\"iconic\":" + NxJ.B(U.IsIconic(h)) + ",\"hung\":" + NxJ.B(U.IsHungAppWindow(h)) +
+      ",\"rect\":[" + rc.Left + "," + rc.Top + "," + rc.Right + "," + rc.Bottom + "],\"root\":" + Hex(U.GetAncestor(h, 2)) + ",\"parent\":" + Hex(U.GetAncestor(h, 1)) + ",\"owner\":" + Hex(U.GetWindow(h, 4)) +
+      ",\"cls\":" + NxJ.S(ClassOf(h)) + ",\"title_len\":" + U.GetWindowTextLength(h) + ",\"style\":" + NxJ.S(U.GetWindowLong(h, -16).ToString("x8")) + ",\"exstyle\":" + NxJ.S(U.GetWindowLong(h, -20).ToString("x8")) +
+      ",\"pid\":" + pid + ",\"proc\":" + NxJ.S(ProcOf(pid)) + "}";
+  }
+  /// one window by id, the foreground window, the processes named `app` and ALL their top-level windows (hidden and untitled ones too), plus any "not responding" stand-in window
+  public static string Inspect(string target, string app) {
+    IntPtr h = IntPtr.Zero; long v;
+    if (!string.IsNullOrEmpty(target) && target.StartsWith("0x") && long.TryParse(target.Substring(2), System.Globalization.NumberStyles.HexNumber, null, out v)) h = new IntPtr(v);
+    List<uint> pids = new List<uint>(); List<string> procs = new List<string>();
+    if (h != IntPtr.Zero) { uint own; U.GetWindowThreadProcessId(h, out own); if (own != 0) pids.Add(own); }
+    if (!string.IsNullOrEmpty(app)) foreach (Process p in Process.GetProcessesByName(app)) {
+      if (!pids.Contains((uint)p.Id)) pids.Add((uint)p.Id);
+      long age = -1; try { age = (long)(DateTime.Now - p.StartTime).TotalMilliseconds; } catch (Exception) { }
+      IntPtr main = IntPtr.Zero; try { main = p.MainWindowHandle; } catch (Exception) { }
+      procs.Add("{\"pid\":" + p.Id + ",\"age_ms\":" + age + ",\"main\":" + Hex(main) + "}");
+    }
+    List<string> wins = new List<string>();
+    U.EnumWindows(delegate (IntPtr w, IntPtr l) {
+      uint pid; U.GetWindowThreadProcessId(w, out pid);
+      if (wins.Count < 40 && (pids.Contains(pid) || ClassOf(w) == "Ghost")) wins.Add(Facts(w));
+      return true;
+    }, IntPtr.Zero);
+    return "\"launched_pid\":" + LaunchedPid + ",\"target\":" + Facts(h) + ",\"fg\":" + Facts(U.GetForegroundWindow()) + ",\"procs\":[" + string.Join(",", procs.ToArray()) + "],\"wins\":[" + string.Join(",", wins.ToArray()) + "]";
+  }
   public static string Launch(string app) {
     ProcessStartInfo psi = new ProcessStartInfo(app); psi.UseShellExecute = true;
     Process p = Process.Start(psi);
     // wait (at most 5 s) until the program is ready for input, so that the next keys reach it; a console program or a hand-off to a running one has nothing to wait for
+    LaunchedPid = p == null ? 0 : p.Id;
     if (p != null) { try { p.WaitForInputIdle(5000); } catch (Exception) { } }
     return "\"pid\":" + (p == null ? 0 : p.Id);
   }
@@ -697,6 +740,7 @@ function Dispatch($r) {
     'launch'  { return [NxWin]::Launch((S $r.app)) }
     'close'   { return [NxWin]::Close((S $r.target)) }
     'blocked' { return [NxWin]::Blocked() }
+    'inspect' { return [NxWin]::Inspect((S $r.target), (S $r.app)) }
     'doctor'  { $d = [NxWin]::Doctor($psVer, $shellKind, $uiaOk); if (-not $uiaOk) { $d += ',"uia_error":' + [NxJ]::S($uiaErr) }; return $d }
     'ui_scan' { if (-not $uiaOk) { throw ('uia_unavailable|UI Automation is not available in this PowerShell: ' + $uiaErr) }
                 $mx = I $r.max; if ($mx -lt 1) { $mx = 250 }; $dp = I $r.depth; if ($dp -lt 1) { $dp = 12 }; $bg = I $r.budget_ms; if ($bg -lt 100) { $bg = 6000 }

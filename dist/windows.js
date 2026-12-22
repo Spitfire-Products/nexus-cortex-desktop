@@ -4,10 +4,10 @@ import {
   helperScriptPath,
   runWindowsDoctor,
   windowsBackend
-} from "./chunk-F73GVZNW.js";
+} from "./chunk-26BXT6YB.js";
 import {
   modFor
-} from "./chunk-QWO5KP3L.js";
+} from "./chunk-PWQAHFZV.js";
 export {
   WinHelperClient,
   defaultHelperSpawn,

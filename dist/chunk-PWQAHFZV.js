@@ -1,6 +1,6 @@
 // src/backends/windows-protocol.ts
 var WIN_PROTOCOL_VERSION = 1;
-var WIN_OPS = ["ping", "init", "size", "capture", "hash", "cursor", "move", "click", "drag", "scroll", "type", "key", "paste", "windows", "state", "front", "focus", "launch", "close", "blocked", "doctor", "ui_scan", "ui_act", "ui_at", "exit"];
+var WIN_OPS = ["ping", "init", "size", "capture", "hash", "cursor", "move", "click", "drag", "scroll", "type", "key", "paste", "windows", "state", "front", "focus", "launch", "close", "blocked", "doctor", "inspect", "ui_scan", "ui_act", "ui_at", "exit"];
 function encodeRequest(req) {
   return JSON.stringify(req).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) + "\n";
 }
@@ -304,4 +304,4 @@ export {
   toAxEl,
   formatDoctor
 };
-//# sourceMappingURL=chunk-QWO5KP3L.js.map
+//# sourceMappingURL=chunk-PWQAHFZV.js.map

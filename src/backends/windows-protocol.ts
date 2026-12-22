@@ -14,9 +14,9 @@
 export const WIN_PROTOCOL_VERSION = 1;
 
 // ── line protocol ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-export type WinOp = 'ping' | 'init' | 'size' | 'capture' | 'hash' | 'cursor' | 'move' | 'click' | 'drag' | 'scroll' | 'type' | 'key' | 'paste' | 'windows' | 'state' | 'front' | 'focus' | 'launch' | 'close' | 'blocked' | 'doctor'
+export type WinOp = 'ping' | 'init' | 'size' | 'capture' | 'hash' | 'cursor' | 'move' | 'click' | 'drag' | 'scroll' | 'type' | 'key' | 'paste' | 'windows' | 'state' | 'front' | 'focus' | 'launch' | 'close' | 'blocked' | 'doctor' | 'inspect'
   | 'ui_scan' | 'ui_act' | 'ui_at' | 'exit';
-export const WIN_OPS: readonly WinOp[] = ['ping', 'init', 'size', 'capture', 'hash', 'cursor', 'move', 'click', 'drag', 'scroll', 'type', 'key', 'paste', 'windows', 'state', 'front', 'focus', 'launch', 'close', 'blocked', 'doctor', 'ui_scan', 'ui_act', 'ui_at', 'exit'];
+export const WIN_OPS: readonly WinOp[] = ['ping', 'init', 'size', 'capture', 'hash', 'cursor', 'move', 'click', 'drag', 'scroll', 'type', 'key', 'paste', 'windows', 'state', 'front', 'focus', 'launch', 'close', 'blocked', 'doctor', 'inspect', 'ui_scan', 'ui_act', 'ui_at', 'exit'];
 export type WinRequest = { id: number; op: WinOp } & Record<string, unknown>;
 export type WinOk = { id: number; ok: true } & Record<string, unknown>;
 export type WinErr = { id: number; ok: false; error: string; code?: string };

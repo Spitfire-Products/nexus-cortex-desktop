@@ -4,7 +4,7 @@ import {
 } from "./chunk-TS7B3SOR.js";
 import {
   registerDesktopTool
-} from "./chunk-26SYPUZV.js";
+} from "./chunk-SV5PVBBL.js";
 import {
   PERM_ALLOWS,
   SETTINGS_URL,
@@ -292,4 +292,4 @@ export {
   runSetupPermissions,
   runPermissionsCli
 };
-//# sourceMappingURL=chunk-GPYMNJZZ.js.map
+//# sourceMappingURL=chunk-3BZEAX4U.js.map

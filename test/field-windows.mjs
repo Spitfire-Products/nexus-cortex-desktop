@@ -113,18 +113,24 @@ try {
   const before = new Set((await notepads()).map(c => c[0]));
   const newNotepads = async () => (await notepads()).filter(c => !before.has(c[0]));
   const listNew = async () => (await newNotepads()).map(c => `${c[0]} "${c[1]}" ${c[2]}`).join('; ') || 'none';
-  await check('launch Notepad (allow-listed) and type into it', async () => { await act({ action: 'launch', app: 'notepad.exe', screenshot: false });
+  // for a failed Notepad check: what happened to the window, step by step (flags, ids and process names only, never a title or text)
+  const snaps = [], t0 = Date.now();
+  const snap = async (at, target = '') => { try { const { id, ok, ...facts } = await d.backend.client.call('inspect', { target, app: 'notepad' }); snaps.push({ at, t_ms: Date.now() - t0, ...facts }); } catch (e) { snaps.push({ at, error: String(e?.message ?? e).slice(0, 200) }); } };
+  const report = () => { results.diag = snaps; for (const s of snaps) console.log(`notepad-diag ${JSON.stringify(s)}`); };
+  await check('launch Notepad (allow-listed) and type into it', async () => { await act({ action: 'launch', app: 'notepad.exe', screenshot: false }); await snap('launched');
     // a new Notepad window that is still there half a second later: the first window a starting program shows is not necessarily the one that stays
     let id = '', prev = new Set(); const t = Date.now();
     while (Date.now() - t < 15000 && !id) { const now = await newNotepads(); id = now.find(c => prev.has(c[0]) && /Notepad/i.test(c[1]))?.[0] ?? ''; prev = new Set(now.map(c => c[0])); if (!id) await sleep(500); }
-    if (!id) throw new Error(`no new Notepad window that stays. New Notepad windows: ${await listNew()}; process: ${notepadProcs()}`); closeNotepad.push(id);
-    await act({ action: 'focus_window', window: id, screenshot: false }); await sleep(400); await act({ action: 'type', text: 'hello from the field kit', type_via: 'paste', screenshot: false });
+    if (!id) { await snap('no window'); report(); throw new Error(`no new Notepad window that stays. New Notepad windows: ${await listNew()}; process: ${notepadProcs()}`); } closeNotepad.push(id);
+    await snap('found', id); await act({ action: 'focus_window', window: id, screenshot: false }); await snap('focused', id); await sleep(400); await snap('before typing', id);
+    await act({ action: 'type', text: 'hello from the field kit', type_via: 'paste', screenshot: false }); await snap('typed', id);
     // read it back (by process: the focused window is the topmost one of it); a program that has just started may take a moment
-    let sc = '', found = false; const r0 = Date.now();
-    do { const r = await d.handle({ action: 'scan', app: 'notepad', filter: { interactive: true }, limit: 60 }); sc = T(r); found = !r.isError && /hello from the field kit/.test(sc); if (!found) await sleep(500); } while (!found && Date.now() - r0 < 5000);
+    let sc = '', found = false, first = ''; const r0 = Date.now();
+    do { const r = await d.handle({ action: 'scan', app: 'notepad', filter: { interactive: true }, limit: 60 }); sc = T(r); found = !r.isError && /hello from the field kit/.test(sc); first ||= r.isError ? sc.slice(0, 120) : `ok, ${sc.split('\n').length} lines`; if (!found) await sleep(500); } while (!found && Date.now() - r0 < 5000);
     // what was there, for the report; the text rows are left out when Notepad was already open before the kit (they could show the person's own text)
     const textRows = before.size ? '(not shown: Notepad was already open)' : (sc.split('\n').filter(l => /\tText(Area|Field)/.test(l)).join(' / ') || sc).slice(0, 220);
-    if (!found) throw new Error(`the typed text was not read back from Notepad. Launched window ${id}; new Notepad windows now: ${await listNew()}; process: ${notepadProcs()}; text rows: ${textRows}`); });
+    if (!found) { await snap('failed', id); report(); }
+    if (!found) throw new Error(`the typed text was not read back from Notepad. First scan: ${first}. Launched window ${id}; new Notepad windows now: ${await listNew()}; process: ${notepadProcs()}; text rows: ${textRows}`); });
 
   await check('MANUAL (not automatic): lock the screen (Win+L) or raise a UAC prompt, then run `node dist\\server.js doctor`; it must report BLOCKED', async () => skip('manual step: see README, Windows field test'));
 } finally {
@@ -138,5 +144,5 @@ try {
 }
 const n = s => results.filter(r => r.status === s).length;
 console.log(`\nfield-windows: ${n('PASS')} PASS, ${n('FAIL')} FAIL, ${n('SKIP')} SKIP${n('FAIL') ? ' - send the FAIL lines + the output of `node dist\\server.js doctor` back' : ''}`);
-if (wantJson) console.log(JSON.stringify({ version: JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version, os: os.release(), results, doctor: results.doctor }, null, 1));
+if (wantJson) console.log(JSON.stringify({ version: JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version, os: os.release(), results, doctor: results.doctor, diag: results.diag }, null, 1));
 process.exit(n('FAIL') ? 1 : 0);
