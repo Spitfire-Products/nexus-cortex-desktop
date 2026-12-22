@@ -23,9 +23,9 @@ import {
   verbsEnabled,
   webKeyToCombo,
   wheelNotches
-} from "./chunk-KEREDULU.js";
+} from "./chunk-TS7B3SOR.js";
 import "./chunk-HGVXLXW5.js";
-import "./chunk-TIM6X5Y7.js";
+import "./chunk-NDDDXD7Z.js";
 import "./chunk-OEKL233X.js";
 export {
   ADDRESSED_VERBS,

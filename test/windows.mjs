@@ -1,4 +1,4 @@
-// test/windows.mjs — the Windows backend: BUILT, UNIT-TESTED AGAINST A PROTOCOL FAKE, NOT YET RUN ON WINDOWS.
+// test/windows.mjs — the Windows backend on any host: no Windows desktop is driven here (what has run on real Windows is the field kit, test/field-windows.mjs).
 // Pure tests (JSON protocol, virtual-key table, coordinate / DPI maths, error mapping, shell selection, capability table), the backend's process management against
 // test/fake-win-helper.mjs (start, ready, serialised requests, timeouts, restart after a crash, blocked states, UIPI), the step interpreter and the tool end to end on the fake,
 // and static checks of guest/nexus-desktop-win.ps1 (ASCII, ops, version, ordering; the real PowerShell parser when NEXUS_TEST_PWSH or pwsh is available).
@@ -21,9 +21,9 @@ const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.ur
 // ── capability table ──
 { const w = CAPABILITY_TABLE.windows, x = CAPABILITY_TABLE.x11, m = CAPABILITY_TABLE.macos;
   ok(JSON.stringify(Object.keys(w).sort()) === JSON.stringify([...CAPABILITIES].sort()) && JSON.stringify(Object.keys(x).sort()) === JSON.stringify([...CAPABILITIES].sort()) && JSON.stringify(Object.keys(m).sort()) === JSON.stringify([...CAPABILITIES].sort()), 'capability table: the same capability names for macos, x11 and windows');
-  ok(!Object.values(w).includes('yes'), 'capability table: NOTHING on Windows is "yes" until a field run records it (built, unit-tested against a protocol fake, NOT yet run on Windows)');
-  ok(w.menu_by_name === 'no' && w.element_scan === 'untested' && w.element_press === 'untested' && w.element_set_value === 'untested' && w.paste === 'untested' && w.type_unicode === 'untested' && w.system_dialog_detect === 'untested' && w.dpi_aware === 'untested' && w.cheap_hash === 'untested' && w.region_capture === 'untested',
-    'capability table: Windows = input, capture, hash, windows, focus, UI Automation, paste, dialogs and DPI all declared (untested); menu by name is not offered'); }
+  const passed = ['capture', 'cheap_hash', 'input_mouse', 'input_keys', 'type_unicode', 'paste', 'windows_list', 'window_focus', 'state_snapshot', 'element_scan', 'element_press', 'element_set_value', 'region_capture', 'dpi_aware'];
+  ok(JSON.stringify(CAPABILITIES.filter(c => w[c] === 'yes').sort()) === JSON.stringify([...passed].sort()), 'capability table: on Windows "yes" is exactly what a field run on real Windows has passed');
+  ok(w.menu_by_name === 'no' && ['front_sig', 'scroll', 'drag', 'system_dialog_detect', 'window_stack'].every(c => w[c] === 'untested'), 'capability table: Windows blocked-state detection, scroll, drag, front_sig and window_stack stay "untested"; menu by name is not offered'); }
 
 // ── protocol ──
 { const line = P.encodeRequest({ id: 7, op: 'type', text: 'caf\u00e9 \u4e2d \ud83d\ude00 "q"\n' }); const body = line.trimEnd();

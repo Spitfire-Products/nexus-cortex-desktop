@@ -1,7 +1,7 @@
 import {
   CAPABILITIES,
   CAPABILITY_TABLE
-} from "./chunk-TIM6X5Y7.js";
+} from "./chunk-NDDDXD7Z.js";
 export {
   CAPABILITIES,
   CAPABILITY_TABLE

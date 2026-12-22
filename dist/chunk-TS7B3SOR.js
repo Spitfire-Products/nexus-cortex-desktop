@@ -6,7 +6,7 @@ import {
 } from "./chunk-HGVXLXW5.js";
 import {
   CAPABILITY_TABLE
-} from "./chunk-TIM6X5Y7.js";
+} from "./chunk-NDDDXD7Z.js";
 import {
   HOTKEYS
 } from "./chunk-OEKL233X.js";
@@ -945,4 +945,4 @@ export {
   verbsEnabled,
   registerVerbTools
 };
-//# sourceMappingURL=chunk-KEREDULU.js.map
+//# sourceMappingURL=chunk-TS7B3SOR.js.map

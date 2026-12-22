@@ -335,7 +335,7 @@ async function runWindowsDoctor(argv, log = console.log) {
   try {
     b = windowsBackend([]);
     const d = await b.doctor();
-    log(json ? JSON.stringify(d, null, 1) : ["nexus-desktop doctor (Windows backend: built, unit-tested against a protocol fake, NOT yet run on Windows until a field run is recorded)", ...formatDoctor(d)].join("\n"));
+    log(json ? JSON.stringify(d, null, 1) : ["nexus-desktop doctor (Windows backend: tested on hosted Windows Server 2022 / 2025 runners, elevated console session; not yet covered: a normal non-elevated user session, Windows 11, an elevated front window, the UAC / secure desktop, a locked session)", ...formatDoctor(d)].join("\n"));
     return d.uia && d.dpi && !d.blocked ? 0 : 1;
   } catch (e) {
     log(`doctor: ${String(e?.message ?? e)}`);
@@ -355,4 +355,4 @@ export {
   windowsBackend,
   runWindowsDoctor
 };
-//# sourceMappingURL=chunk-A3ZHNSLA.js.map
+//# sourceMappingURL=chunk-F73GVZNW.js.map

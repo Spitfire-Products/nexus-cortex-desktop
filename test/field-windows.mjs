@@ -1,5 +1,5 @@
-// test/field-windows.mjs — the WINDOWS FIELD KIT. Run it on a real Windows 10 / 11 machine (or inside a Windows VM, such as a Parallels guest) to turn "built, unit-tested
-// against a protocol fake, NOT yet run on Windows" into a recorded result. It leaves nothing behind (everything lives in one temp folder it deletes; it closes what it opens).
+// test/field-windows.mjs — the WINDOWS FIELD KIT. Run it on a real Windows 10 / 11 machine (or inside a Windows VM, such as a Parallels guest) to record what works there
+// (so far it has run on hosted Windows Server 2022 / 2025 runners, in an elevated console session). It leaves nothing behind (everything lives in one temp folder it deletes; it closes what it opens).
 //
 //   1. In the Windows machine, a normal PowerShell window in a LOGGED-IN, UNLOCKED desktop session (not SSH, not a service; RDP is fine while connected).
 //   2. Install Node 20+ (winget install OpenJS.NodeJS.LTS) and the package:   npm i @nexus-cortex/desktop      (or install the tarball you were given)
@@ -108,11 +108,23 @@ try {
     finally { try { const s = await d2.backend.size(); await d2.backend.move({ x: Math.round(s.w / 2), y: Math.round(s.h / 2) }); } finally { await d2.close(); } } });
 
   // ---- Notepad
-  const before = new Set(T(await act({ action: 'windows' })).split('\n').filter(l => /Notepad/.test(l)).map(l => l.split('\t')[0]));
+  const notepads = async () => T(await act({ action: 'windows' })).split('\n').map(l => l.split('\t')).filter(c => c.length >= 4 && /^notepad$/i.test(c[3]));   // columns: id, title, geometry, process
+  const notepadProcs = () => { try { return execFileSync('tasklist', ['/FI', 'IMAGENAME eq notepad.exe', '/FO', 'CSV', '/NH']).toString().trim().replace(/\r?\n/g, ' ').slice(0, 120); } catch { return '?'; } };
+  const before = new Set((await notepads()).map(c => c[0]));
+  const newNotepads = async () => (await notepads()).filter(c => !before.has(c[0]));
+  const listNew = async () => (await newNotepads()).map(c => `${c[0]} "${c[1]}" ${c[2]}`).join('; ') || 'none';
   await check('launch Notepad (allow-listed) and type into it', async () => { await act({ action: 'launch', app: 'notepad.exe', screenshot: false });
-    const t = Date.now(); let id = ''; while (Date.now() - t < 10000 && !id) { id = T(await act({ action: 'windows' })).split('\n').filter(l => /Notepad/.test(l)).map(l => l.split('\t')[0]).find(x => !before.has(x)) ?? ''; if (!id) await sleep(300); } must(id, 'no new Notepad window'); closeNotepad.push(id);
+    // a new Notepad window that is still there half a second later: the first window a starting program shows is not necessarily the one that stays
+    let id = '', prev = new Set(); const t = Date.now();
+    while (Date.now() - t < 15000 && !id) { const now = await newNotepads(); id = now.find(c => prev.has(c[0]) && /Notepad/i.test(c[1]))?.[0] ?? ''; prev = new Set(now.map(c => c[0])); if (!id) await sleep(500); }
+    if (!id) throw new Error(`no new Notepad window that stays. New Notepad windows: ${await listNew()}; process: ${notepadProcs()}`); closeNotepad.push(id);
     await act({ action: 'focus_window', window: id, screenshot: false }); await sleep(400); await act({ action: 'type', text: 'hello from the field kit', type_via: 'paste', screenshot: false });
-    const sc = T(await act({ action: 'scan', window: 'Notepad', filter: { interactive: true }, limit: 60 })); must(/hello from the field kit/.test(sc), 'the typed text is not in the Notepad edit control: ' + sc.slice(0, 200)); });
+    // read it back (by process: the focused window is the topmost one of it); a program that has just started may take a moment
+    let sc = '', found = false; const r0 = Date.now();
+    do { const r = await d.handle({ action: 'scan', app: 'notepad', filter: { interactive: true }, limit: 60 }); sc = T(r); found = !r.isError && /hello from the field kit/.test(sc); if (!found) await sleep(500); } while (!found && Date.now() - r0 < 5000);
+    // what was there, for the report; the text rows are left out when Notepad was already open before the kit (they could show the person's own text)
+    const textRows = before.size ? '(not shown: Notepad was already open)' : (sc.split('\n').filter(l => /\tText(Area|Field)/.test(l)).join(' / ') || sc).slice(0, 220);
+    if (!found) throw new Error(`the typed text was not read back from Notepad. Launched window ${id}; new Notepad windows now: ${await listNew()}; process: ${notepadProcs()}; text rows: ${textRows}`); });
 
   await check('MANUAL (not automatic): lock the screen (Win+L) or raise a UAC prompt, then run `node dist\\server.js doctor`; it must report BLOCKED', async () => skip('manual step: see README, Windows field test'));
 } finally {

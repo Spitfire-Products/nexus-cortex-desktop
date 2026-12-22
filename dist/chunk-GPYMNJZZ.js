@@ -1,10 +1,10 @@
 import {
   registerVerbTools,
   verbsEnabled
-} from "./chunk-KEREDULU.js";
+} from "./chunk-TS7B3SOR.js";
 import {
   registerDesktopTool
-} from "./chunk-WGW7AYVG.js";
+} from "./chunk-26SYPUZV.js";
 import {
   PERM_ALLOWS,
   SETTINGS_URL,
@@ -292,4 +292,4 @@ export {
   runSetupPermissions,
   runPermissionsCli
 };
-//# sourceMappingURL=chunk-WK4PCF4J.js.map
+//# sourceMappingURL=chunk-GPYMNJZZ.js.map

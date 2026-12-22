@@ -114,6 +114,7 @@ public static class NxWin {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, StringBuilder l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
@@ -398,6 +399,13 @@ public static class NxWin {
   public static IntPtr Foreground() { return U.GetForegroundWindow(); }
   static string TitleOf(IntPtr h) { StringBuilder sb = new StringBuilder(512); U.GetWindowText(h, sb, 512); return sb.ToString(); }
   static string ClassOf(IntPtr h) { StringBuilder sb = new StringBuilder(256); U.GetClassName(h, sb, 256); return sb.ToString(); }
+  /// the text of a Win32 edit / rich edit control, asked from the control itself (WM_GETTEXT, gives up on a hung program); "" for any other window class
+  public static string EditText(IntPtr h, int cap) {
+    if (ClassOf(h).IndexOf("edit", StringComparison.OrdinalIgnoreCase) < 0) return "";
+    StringBuilder sb = new StringBuilder(cap + 1); IntPtr result;
+    if (U.SendMessageTimeout(h, 0x000D, new IntPtr(cap + 1), sb, 2, 500, out result) == IntPtr.Zero) return "";
+    return sb.ToString();
+  }
   static Dictionary<uint, string> procNames = new Dictionary<uint, string>();
   static string ProcOf(uint pid) {
     string n;
@@ -489,6 +497,8 @@ public static class NxWin {
   public static string Launch(string app) {
     ProcessStartInfo psi = new ProcessStartInfo(app); psi.UseShellExecute = true;
     Process p = Process.Start(psi);
+    // wait (at most 5 s) until the program is ready for input, so that the next keys reach it; a console program or a hand-off to a running one has nothing to wait for
+    if (p != null) { try { p.WaitForInputIdle(5000); } catch (Exception) { } }
     return "\"pid\":" + (p == null ? 0 : p.Id);
   }
   public static string Doctor(string psVersion, string shell, bool uia) {
@@ -519,18 +529,30 @@ public static class NxUia {
     throw new NxError("not_found", "no top-level window" + (string.IsNullOrEmpty(title) ? "" : " whose title contains \"" + title + "\"") + (string.IsNullOrEmpty(app) ? "" : " of process " + app));
   }
   static int Num(double d) { if (double.IsInfinity(d) || double.IsNaN(d)) return 0; return (int)Math.Round(d); }
+  // a multi-line text control has no Value pattern (Windows gives it the Text pattern): without this its content reads as empty
+  static string TextOf(System.Windows.Automation.AutomationElement e, int hwnd, int cap) {
+    try {
+      object pat;
+      if (e.TryGetCurrentPattern(System.Windows.Automation.TextPattern.Pattern, out pat)) {
+        string t = ((System.Windows.Automation.TextPattern)pat).DocumentRange.GetText(cap);
+        if (!string.IsNullOrEmpty(t)) return t;
+      }
+    } catch (Exception) { }
+    try { return hwnd == 0 ? "" : NxWin.EditText(new IntPtr(hwnd), cap); } catch (Exception) { return ""; }
+  }
   static string Row(System.Windows.Automation.AutomationElement e, int[] path, bool wantValue, int cap) {
     System.Windows.Automation.AutomationElement.AutomationElementInformation c = e.Current;
     System.Windows.Rect r = c.BoundingRectangle;
+    string role = c.ControlType.ProgrammaticName; if (role.StartsWith("ControlType.")) role = role.Substring(12);
     string val = "";
     if (wantValue && !c.IsPassword) {
       object pat;
       if (e.TryGetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern, out pat)) {
         try { val = ((System.Windows.Automation.ValuePattern)pat).Current.Value; } catch (Exception) { }
       }
+      if (string.IsNullOrEmpty(val) && (role == "Document" || role == "Edit")) val = TextOf(e, c.NativeWindowHandle, cap);
       if (val != null && val.Length > cap) val = val.Substring(0, cap);
     }
-    string role = c.ControlType.ProgrammaticName; if (role.StartsWith("ControlType.")) role = role.Substring(12);
     StringBuilder p = new StringBuilder("[");
     for (int i = 0; i < path.Length; i++) { if (i > 0) p.Append(','); p.Append(path[i]); }
     p.Append(']');
