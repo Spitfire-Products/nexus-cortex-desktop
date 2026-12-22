@@ -21,8 +21,8 @@ export const SETTLE_DEFAULTS = { firstPollMs: 50, intervalMs: 40, stablePolls: 3
 
 /** Read the settle levers from an environment: NEXUS_DESKTOP_SETTLE=adaptive|fixed, and the numeric knobs. */
 /** Per-platform default (rc2, field 12-17 on macOS 15 / Retina): `fixed` on macOS and Windows, `adaptive` on Linux. macOS: the cheap hash cost 148-189 ms there (no gain over the old
- *  150 ms signature) and the real desktop is never globally still, so adaptive hit its cap on every action; Windows: the backend has not run on Windows yet and the hash cost there is
- *  unmeasured, so the old fixed wait stays the default until a field run says otherwise. NEXUS_DESKTOP_SETTLE=adaptive|fixed overrides on every platform. */
+ *  150 ms signature) and the real desktop is never globally still, so adaptive hit its cap on every action; Windows: the hash works there but its cost has not been
+ *  measured on Windows, so the old fixed wait stays the default until a measurement says otherwise. NEXUS_DESKTOP_SETTLE=adaptive|fixed overrides on every platform. */
 export function defaultSettleMode(platform: string = process.platform): 'adaptive' | 'fixed' { return platform === 'linux' ? 'adaptive' : 'fixed'; }
 export function settleConfig(env: Record<string, string | undefined> = process.env, platform: string = process.platform): { mode: 'adaptive' | 'fixed'; opts: Required<Omit<SettleOpts, 'baseline' | 'startChanged'>> } {
   const v = (env.NEXUS_DESKTOP_SETTLE ?? '').trim().toLowerCase();

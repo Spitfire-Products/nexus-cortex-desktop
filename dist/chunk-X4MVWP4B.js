@@ -1,6 +1,6 @@
 import {
   windowsBackend
-} from "./chunk-JZMXCWGJ.js";
+} from "./chunk-K2PCBSLB.js";
 import {
   RunawayGuard,
   appendLedger,
@@ -17,7 +17,7 @@ import {
 import {
   adaptiveSettle,
   settleConfig
-} from "./chunk-CPRI7VOQ.js";
+} from "./chunk-MUISJ7NA.js";
 import {
   MIN_DOCUMENT_H,
   MIN_DOCUMENT_W,
@@ -219,7 +219,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.15.0";
+var VERSION = "0.15.1";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -4025,4 +4025,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-I2INGBKI.js.map
+//# sourceMappingURL=chunk-X4MVWP4B.js.map

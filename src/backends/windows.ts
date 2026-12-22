@@ -1,6 +1,6 @@
-// windows.ts — the Windows backend of the `desktop` tool (0.14). STATUS: tested on hosted Windows Server 2022 / 2025 runners (elevated console session) with the field kit
+// windows.ts — the Windows backend of the `desktop` tool (0.14). STATUS: tested on hosted Windows Server 2022 / 2025 runners (elevated console session, 1920x1080) with the field kit
 // (test/field-windows.mjs); also unit-tested against a protocol fake (test/windows.mjs + test/fake-win-helper.mjs). NOT covered yet: a normal (non-elevated) user session,
-// Windows 10 / 11, an elevated front window (UIPI), the UAC / secure desktop, a locked session. CAPABILITY_TABLE.windows says 'yes' only for what a field run has passed.
+// Windows 10 / 11, several monitors, display scaling above 100 %, an elevated front window (UIPI), the UAC / secure desktop, a locked session. CAPABILITY_TABLE.windows says 'yes' only for what a field run has passed.
 //
 // One long-lived PowerShell process (guest/nexus-desktop-win.ps1) is started on first use and kept for the life of the server. It compiles a small C# class with
 // Add-Type (no native build toolchain, no npm dependency) and answers line-delimited JSON on stdin / stdout: SendInput (mouse, keys, Unicode typing), GDI screen capture
@@ -202,7 +202,7 @@ export async function runWindowsDoctor(argv: string[], log: (s: string) => void 
   let b: ReturnType<typeof windowsBackend> | null = null;
   try {
     b = windowsBackend([]); const d = await b.doctor();
-    log(json ? JSON.stringify(d, null, 1) : ['nexus-desktop doctor (Windows backend: tested on hosted Windows Server 2022 / 2025 runners, elevated console session; not yet covered: a normal non-elevated user session, Windows 11, an elevated front window, the UAC / secure desktop, a locked session)', ...formatDoctor(d)].join('\n'));
+    log(json ? JSON.stringify(d, null, 1) : ['nexus-desktop doctor (Windows backend: tested on hosted Windows Server 2022 / 2025 runners, elevated console session, 1920x1080; not yet covered: a normal non-elevated user session, Windows 10 / 11, several monitors, display scaling above 100 %, an elevated front window, the UAC / secure desktop, a locked session)', ...formatDoctor(d)].join('\n'));
     return d.uia && d.dpi && !d.blocked ? 0 : 1;
   } catch (e: any) { log(`doctor: ${String(e?.message ?? e)}`); return 2; }
   finally { try { await b?.close?.(); } catch { /* best effort */ } }

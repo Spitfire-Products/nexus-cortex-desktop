@@ -21,9 +21,9 @@ const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.ur
 // ── capability table ──
 { const w = CAPABILITY_TABLE.windows, x = CAPABILITY_TABLE.x11, m = CAPABILITY_TABLE.macos;
   ok(JSON.stringify(Object.keys(w).sort()) === JSON.stringify([...CAPABILITIES].sort()) && JSON.stringify(Object.keys(x).sort()) === JSON.stringify([...CAPABILITIES].sort()) && JSON.stringify(Object.keys(m).sort()) === JSON.stringify([...CAPABILITIES].sort()), 'capability table: the same capability names for macos, x11 and windows');
-  const passed = ['capture', 'cheap_hash', 'input_mouse', 'input_keys', 'type_unicode', 'paste', 'windows_list', 'state_snapshot', 'element_scan', 'element_press', 'element_set_value', 'region_capture', 'dpi_aware'];
+  const passed = ['capture', 'cheap_hash', 'input_mouse', 'input_keys', 'type_unicode', 'paste', 'windows_list', 'window_focus', 'state_snapshot', 'element_scan', 'element_press', 'element_set_value', 'region_capture', 'dpi_aware'];
   ok(JSON.stringify(CAPABILITIES.filter(c => w[c] === 'yes').sort()) === JSON.stringify([...passed].sort()), 'capability table: on Windows "yes" is exactly what a field run on real Windows has passed');
-  ok(w.menu_by_name === 'no' && ['window_focus', 'front_sig', 'scroll', 'drag', 'system_dialog_detect', 'window_stack'].every(c => w[c] === 'untested'), 'capability table: Windows blocked-state detection, window focus, scroll, drag, front_sig and window_stack stay "untested"; menu by name is not offered'); }
+  ok(w.menu_by_name === 'no' && ['front_sig', 'scroll', 'drag', 'system_dialog_detect', 'window_stack'].every(c => w[c] === 'untested'), 'capability table: Windows blocked-state detection, scroll, drag, front_sig and window_stack stay "untested"; menu by name is not offered'); }
 
 // ── protocol ──
 { const line = P.encodeRequest({ id: 7, op: 'type', text: 'caf\u00e9 \u4e2d \ud83d\ude00 "q"\n' }); const body = line.trimEnd();

@@ -4,7 +4,7 @@ import {
   defaultSettleMode,
   settleConfig,
   waitForChange
-} from "./chunk-CPRI7VOQ.js";
+} from "./chunk-MUISJ7NA.js";
 export {
   SETTLE_DEFAULTS,
   adaptiveSettle,

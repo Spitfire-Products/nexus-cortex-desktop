@@ -1,5 +1,5 @@
 // test/field-windows.mjs — the WINDOWS FIELD KIT. Run it on a real Windows 10 / 11 machine (or inside a Windows VM, such as a Parallels guest) to record what works there
-// (so far it has run on hosted Windows Server 2022 / 2025 runners, in an elevated console session). It leaves nothing behind (everything lives in one temp folder it deletes; it closes what it opens).
+// (so far it has run on hosted Windows Server 2022 / 2025 runners, in an elevated console session at 1920x1080). It leaves nothing behind (everything lives in one temp folder it deletes; it closes what it opens).
 //
 //   1. In the Windows machine, a normal PowerShell window in a LOGGED-IN, UNLOCKED desktop session (not SSH, not a service; RDP is fine while connected).
 //   2. Install Node 20+ (winget install OpenJS.NodeJS.LTS) and the package:   npm i @nexus-cortex/desktop      (or install the tarball you were given)
@@ -24,7 +24,7 @@ const wantJson = process.argv.includes('--json');
 const envStop = process.env.NEXUS_DESKTOP_STOP_FILE;
 const personStopFile = envStop && envStop !== 'home' ? envStop : path.join(os.homedir(), '.nexus-cortex', 'DESKTOP_STOP');
 const personStopped = () => { try { const m = /expires=(\S+)/.exec(fs.readFileSync(personStopFile, 'utf8')); return !(m && Date.parse(m[1]) < Date.now()); } catch { return false; } };
-if (personStopped()) { console.log(`field-windows: NOT STARTED: the stop file exists (${personStopFile}), so desktop control is stopped. Delete it to run the kit (the 0.15.0 kit left this file behind after its failsafe check). Nothing was done.`); process.exit(3); }
+if (personStopped()) { console.log(`field-windows: NOT STARTED: the stop file exists (${personStopFile}), so desktop control is stopped. Delete it to run the kit (kits before 0.15.1 left this file behind after their failsafe check). Nothing was done.`); process.exit(3); }
 process.env.NEXUS_DESKTOP_STOP_FILE = 'home';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nx-field-'));
 const home = path.join(dir, 'home'); fs.mkdirSync(home);
