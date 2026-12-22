@@ -274,7 +274,8 @@ function windowsBackend(apps, o = {}) {
       return (r.windows ?? []).map((w) => ({ id: String(w.id), app: String(w.proc ?? ""), ...num(w.pid) > 0 ? { pid: num(w.pid) } : {}, title: String(w.title ?? ""), x: num(w.x), y: num(w.y), w: num(w.w), h: num(w.h), ...w.min ? { min: true } : {} }));
     },
     async focus(target, opts) {
-      await call("focus", { target, ...opts?.title ? { title: opts.title } : {} }, 1e4);
+      const r = await call("focus", { target, ...opts?.title ? { title: opts.title } : {} }, 1e4);
+      if (r.reshown) return "the window was hidden after the focus and was shown again";
     },
     async permissions() {
       return {};
@@ -355,4 +356,4 @@ export {
   windowsBackend,
   runWindowsDoctor
 };
-//# sourceMappingURL=chunk-26BXT6YB.js.map
+//# sourceMappingURL=chunk-JZMXCWGJ.js.map

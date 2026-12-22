@@ -30,8 +30,9 @@ export interface DesktopBackend {
   cursor(): Promise<Pt>;
   launch(app: string): Promise<void>;
   windows(): Promise<string>;
-  /** 0.13: `opts.title` = a window-title substring inside the app named by `target` (iTerm2 / Terminal windows share one process: the title picks the window). */
-  focus(target: string, opts?: { title?: string }): Promise<void>;
+  /** 0.13: `opts.title` = a window-title substring inside the app named by `target` (iTerm2 / Terminal windows share one process: the title picks the window).
+   *  May return a note for the caller about something it had to do (Windows: the window was hidden and was shown again). */
+  focus(target: string, opts?: { title?: string }): Promise<string | void>;
   /** 0.13: system permission / authentication dialogs on screen right now (macOS: windows owned by the TCC / authentication processes; X11 fixtures simulate; Windows: UAC secure desktop). Never answers them. */
   systemDialogs?(): Promise<SysDialog[]>;
   /** 0.12.2 (macOS): bring an app to the front by APPLICATION name (`tell application "<name>" to activate`) — focus_window's second attempt. */
@@ -74,7 +75,8 @@ export const CAPABILITY_TABLE: Record<'macos' | 'x11' | 'windows', Record<Capabi
   macos:   { capture: 'yes', cheap_hash: 'untested', front_sig: 'no', input_mouse: 'yes', input_keys: 'yes', type_unicode: 'yes', paste: 'yes', scroll: 'yes', drag: 'yes', windows_list: 'yes', window_focus: 'yes', state_snapshot: 'yes', element_scan: 'yes', element_press: 'yes', element_set_value: 'yes', menu_by_name: 'yes', region_capture: 'yes', system_dialog_detect: 'yes', dpi_aware: 'yes', window_stack: 'untested' },
   // Windows: 'yes' = a field-kit check of it passed, tested on hosted Windows Server 2022 / 2025 runners (elevated console session), test/field-windows.mjs. NOT covered there: a normal
   // (non-elevated) user session, Windows 10 / 11, more than one monitor. Still 'untested': the blocked paths (an elevated front window / UIPI, the UAC / secure desktop, a locked session:
-  // system_dialog_detect) and what no check exercises (front_sig, scroll, drag, window_stack). A row changes only from a field run.
-  windows: { capture: 'yes', cheap_hash: 'yes', front_sig: 'untested', input_mouse: 'yes', input_keys: 'yes', type_unicode: 'yes', paste: 'yes', scroll: 'untested', drag: 'untested', windows_list: 'yes', window_focus: 'yes', state_snapshot: 'yes', element_scan: 'yes', element_press: 'yes', element_set_value: 'yes', menu_by_name: 'no', region_capture: 'yes', system_dialog_detect: 'untested', dpi_aware: 'yes', window_stack: 'untested' },
+  // system_dialog_detect), what no check exercises (front_sig, scroll, drag, window_stack), and window_focus: it hid the focused window on Server 2022, and the fix is not yet confirmed by a
+  // field run. A row changes only from a field run.
+  windows: { capture: 'yes', cheap_hash: 'yes', front_sig: 'untested', input_mouse: 'yes', input_keys: 'yes', type_unicode: 'yes', paste: 'yes', scroll: 'untested', drag: 'untested', windows_list: 'yes', window_focus: 'untested', state_snapshot: 'yes', element_scan: 'yes', element_press: 'yes', element_set_value: 'yes', menu_by_name: 'no', region_capture: 'yes', system_dialog_detect: 'untested', dpi_aware: 'yes', window_stack: 'untested' },
 };
 export type { Region };

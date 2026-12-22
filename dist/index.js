@@ -8,7 +8,7 @@ import {
   runDoctor,
   runPermissionsCli,
   runSetupPermissions
-} from "./chunk-3BZEAX4U.js";
+} from "./chunk-DOT4JU5H.js";
 import {
   VERBS,
   VERB_BY_NAME,
@@ -23,7 +23,7 @@ import {
   verbsEnabled,
   webKeyToCombo,
   wheelNotches
-} from "./chunk-TS7B3SOR.js";
+} from "./chunk-MT75CAN5.js";
 import {
   AX_INTERACTIVE,
   DESKTOP_PARAMS,
@@ -58,8 +58,8 @@ import {
   x11TypeDelay,
   xdoKey,
   xwdHash
-} from "./chunk-SV5PVBBL.js";
-import "./chunk-26BXT6YB.js";
+} from "./chunk-I2INGBKI.js";
+import "./chunk-JZMXCWGJ.js";
 import "./chunk-PWQAHFZV.js";
 import "./chunk-45N44FP4.js";
 import "./chunk-CPRI7VOQ.js";
@@ -96,7 +96,7 @@ import {
 import {
   CAPABILITIES,
   CAPABILITY_TABLE
-} from "./chunk-NDDDXD7Z.js";
+} from "./chunk-UYCSOVRO.js";
 import {
   ACTION_NEEDS,
   AX,

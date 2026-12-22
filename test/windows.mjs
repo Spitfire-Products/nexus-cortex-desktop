@@ -21,9 +21,9 @@ const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.ur
 // ── capability table ──
 { const w = CAPABILITY_TABLE.windows, x = CAPABILITY_TABLE.x11, m = CAPABILITY_TABLE.macos;
   ok(JSON.stringify(Object.keys(w).sort()) === JSON.stringify([...CAPABILITIES].sort()) && JSON.stringify(Object.keys(x).sort()) === JSON.stringify([...CAPABILITIES].sort()) && JSON.stringify(Object.keys(m).sort()) === JSON.stringify([...CAPABILITIES].sort()), 'capability table: the same capability names for macos, x11 and windows');
-  const passed = ['capture', 'cheap_hash', 'input_mouse', 'input_keys', 'type_unicode', 'paste', 'windows_list', 'window_focus', 'state_snapshot', 'element_scan', 'element_press', 'element_set_value', 'region_capture', 'dpi_aware'];
+  const passed = ['capture', 'cheap_hash', 'input_mouse', 'input_keys', 'type_unicode', 'paste', 'windows_list', 'state_snapshot', 'element_scan', 'element_press', 'element_set_value', 'region_capture', 'dpi_aware'];
   ok(JSON.stringify(CAPABILITIES.filter(c => w[c] === 'yes').sort()) === JSON.stringify([...passed].sort()), 'capability table: on Windows "yes" is exactly what a field run on real Windows has passed');
-  ok(w.menu_by_name === 'no' && ['front_sig', 'scroll', 'drag', 'system_dialog_detect', 'window_stack'].every(c => w[c] === 'untested'), 'capability table: Windows blocked-state detection, scroll, drag, front_sig and window_stack stay "untested"; menu by name is not offered'); }
+  ok(w.menu_by_name === 'no' && ['window_focus', 'front_sig', 'scroll', 'drag', 'system_dialog_detect', 'window_stack'].every(c => w[c] === 'untested'), 'capability table: Windows blocked-state detection, window focus, scroll, drag, front_sig and window_stack stay "untested"; menu by name is not offered'); }
 
 // ── protocol ──
 { const line = P.encodeRequest({ id: 7, op: 'type', text: 'caf\u00e9 \u4e2d \ud83d\ude00 "q"\n' }); const body = line.trimEnd();
@@ -75,6 +75,7 @@ ok(P.formatDoctor({ shell: 'Windows PowerShell', powershell: '5.1', clr: '4.0', 
   ok(/KEYEVENTF_UNICODE/.test(ps) && /SendInput/.test(ps) && /BitBlt\(/.test(ps) &&/AttachThreadInput/.test(ps) && /OpenInputDesktop/.test(ps) && /TokenIsElevated/.test(ps) && /TryGetCurrentPattern/.test(ps) && /SetProcessDpiAwarenessContext/.test(ps) && /Clipboard\.SetText/.test(ps), 'helper: SendInput + Unicode typing, capture, focus workaround, secure-desktop + elevation detection, UI Automation patterns, DPI context, clipboard');
   ok(/SRCCOPY \| CAPTUREBLT/.test(ps) && !/\.CopyFromScreen\(/.test(ps), 'helper: capture is BitBlt with SRCCOPY | CAPTUREBLT, not Graphics.CopyFromScreen (.NET Framework rejects the combined value)');
   ok(/^function Ints\(\$v\) \{.*return ,\(.*return ,\(.*\}\r?$/m.test(ps) && /^function Bools\(\$v\) \{.*return ,\(.*return ,\(.*\}\r?$/m.test(ps) && /if \(mods == null\) mods = new int\[0\];/.test(ps), 'helper: an empty JSON array reaches the C# method as an empty array, not null (the functions return it with a leading comma)');
+  ok(!/ShowWindow\(h, 5\); U\.SetForegroundWindow/.test(ps) && /if \(U\.IsIconic\(h\)\) U\.ShowWindow\(h, 9\);/.test(ps) && /if \(!U\.IsWindowVisible\(h\)\) \{ U\.ShowWindow\(h, 5\); reshown = true; \}/.test(ps) && /public static string Init\(bool virt, string dpi\) \{\r?\n    SpendStartupShow\(\);/.test(ps), 'helper: focus restores only a minimised window and checks visibility afterwards; the first ShowWindow of the hidden-started process is spent on its own window');
   ok(!/ConvertTo-Json/.test(ps),'helper: hand-written JSON out (no ConvertTo-Json: PowerShell 5.1 ConvertTo-Json is slow and mangles depth)');
   ok(!/\$"|\bnameof\(|=>\s*[{(a-z]/.test(ps.split("$core = @'")[1] ?? ''), 'helper: no C# 6+ syntax in the compiled source (string interpolation, nameof, lambdas)');
   const pw = process.env.NEXUS_TEST_PWSH || (() => { try { execFileSync(process.platform === 'win32' ? 'where' : 'which', ['pwsh'], { stdio: 'ignore' }); return 'pwsh'; } catch { return ''; } })();
@@ -156,6 +157,7 @@ const text = r => r.content.filter(c => c.type === 'text').map(c => c.text).join
   r = await d.handle({ action: 'launch', app: 'notepad', screenshot: false }); ok(!r.isError && logOf(log).some(l => /"op":"launch".*notepad/.test(l)), 'windows: launch "notepad" matches the allow-listed notepad.exe');
   r = await d.handle({ action: 'focus_window', window: 'nothing', screenshot: false }); ok(r.isError && /no visible window/.test(text(r)), 'windows: focus on a missing window says so');
   r = await d.handle({ action: 'focus_window', window: 'stubborn', screenshot: false }); ok(r.isError && /Windows refused to change the foreground/.test(text(r)), 'windows: a refused foreground change is reported honestly');
+  r = await d.handle({ action: 'focus_window', window: 'shy', screenshot: false }); const r2 = await d.handle({ action: 'focus_window', window: 'Notepad', screenshot: false }); ok(!r.isError && /shown again/.test(text(r)) && !r2.isError && !/shown again/.test(text(r2)), 'windows: a window the helper had to show again after a focus is reported in the result');
   r = await d.handle({ action: 'cursor_position' }); ok(!r.isError && JSON.parse(r.content[0].text).x > 0, 'windows: cursor_position');
   const ctx = await d.handle({ action: 'context' }); ok(/notepad/.test(text(ctx)), 'windows: context lists the front app / windows (state op)');
   await d.close(); ok(!b.client.alive, 'windows: close() stops the helper'); }

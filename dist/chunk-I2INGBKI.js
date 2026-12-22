@@ -1,6 +1,6 @@
 import {
   windowsBackend
-} from "./chunk-26BXT6YB.js";
+} from "./chunk-JZMXCWGJ.js";
 import {
   RunawayGuard,
   appendLedger,
@@ -3630,8 +3630,8 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
         const title = typeof a.title === "string" && a.title ? a.title : a.app && a.window ? a.window : void 0;
         if (!w) throw new Error("focus_window needs `window` (window id, title, or app name) \u2014 `app` also accepted");
         if (!backend.frontApp) {
-          await backend.focus(w, { title });
-          return after(`focused ${title ?? w}`, true);
+          const note = await backend.focus(w, { title });
+          return after(`focused ${title ?? w}${note ? ` \u2014 ${note}` : ""}`, true);
         }
         const before = await frontNow();
         const errs = [];
@@ -4025,4 +4025,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-SV5PVBBL.js.map
+//# sourceMappingURL=chunk-I2INGBKI.js.map

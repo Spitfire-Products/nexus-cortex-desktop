@@ -4,7 +4,7 @@
 # Every effect is written to the state file (JSON) so the runner checks results from what the PROGRAM received, never from a screenshot. Layout rectangles are reported
 # in physical screen pixels (the process is per-monitor-v2 DPI aware). Leaves nothing behind: it writes only into -Dir, which the runner deletes.
 # ASCII-only on purpose (Windows PowerShell reads a BOM-less script as ANSI).
-param([Parameter(Mandatory = $true)][string]$Dir)
+param([Parameter(Mandatory = $true)][string]$Dir, [switch]$Other)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -18,6 +18,15 @@ public static class NxFormDpi {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
+
+# -Other: a second, small window in its own process, for the focus check (it must be brought forward and back). The key m minimises it.
+if ($Other) {
+  $o = New-Object System.Windows.Forms.Form
+  $o.Text = 'Nexus Field Other'; $o.StartPosition = 'Manual'; $o.Location = New-Object System.Drawing.Point(1180, 80); $o.ClientSize = New-Object System.Drawing.Size(360, 200); $o.KeyPreview = $true
+  $o.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::M) { $sender.WindowState = 'Minimized' } })
+  [System.Windows.Forms.Application]::Run($o)
+  exit
+}
 
 $stateFile = Join-Path $Dir 'state.json'
 $script:S = @{ ready = $false; contact = $null; clicks = @(); typed = ''; checked = $false; combo = ''; menu = ''; opened = ''; saved = ''; savedBytes = 0; repaint = 0; go = 0; layout = @{} }

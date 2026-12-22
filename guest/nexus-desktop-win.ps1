@@ -118,6 +118,8 @@ public static class NxWin {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr CreateWindowEx(uint exStyle, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+    [DllImport("user32.dll")] public static extern bool DestroyWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
@@ -148,7 +150,19 @@ public static class NxWin {
   public sealed class WinRow { public IntPtr H; public string Title, Cls, Proc; public uint Pid; public int X, Y, W, Hh; public bool Min; }
 
   // ---------- setup / geometry ----------
+  // Windows replaces the command of a process's FIRST ShowWindow call with the one the process was started with. This helper is started hidden (so that no console
+  // window appears), so that first call - on whatever window - means "hide": it once hid the window focus_window was bringing forward. Spend it here on a window of
+  // our own, placed off screen (were the helper started visibly, that window is hidden again at once).
+  static bool startupShowSpent = false;
+  static void SpendStartupShow() {
+    if (startupShowSpent) return;
+    startupShowSpent = true;
+    IntPtr w = U.CreateWindowEx(0x80, "STATIC", "", 0, -32000, -32000, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    if (w == IntPtr.Zero) return;
+    U.ShowWindow(w, 5); U.ShowWindow(w, 0); U.DestroyWindow(w);
+  }
   public static string Init(bool virt, string dpi) {
+    SpendStartupShow();
     Dpi = dpi; VirtualMode = virt; Geometry();
     return "\"dpi\":" + NxJ.S(Dpi) + ",\"w\":" + Width + ",\"h\":" + Height + ",\"ox\":" + OriginX + ",\"oy\":" + OriginY + ",\"virtual\":" + NxJ.B(VirtualMode) + ",\"monitors\":" + U.GetSystemMetrics(80);
   }
@@ -479,7 +493,7 @@ public static class NxWin {
     uint dummy; uint fgThread = U.GetWindowThreadProcessId(U.GetForegroundWindow(), out dummy); uint me = U.GetCurrentThreadId();
     bool attached = false;
     if (fgThread != 0 && fgThread != me) attached = U.AttachThreadInput(me, fgThread, true);
-    try { U.BringWindowToTop(h); U.ShowWindow(h, 5); U.SetForegroundWindow(h); }
+    try { U.BringWindowToTop(h); U.SetForegroundWindow(h); }
     finally { if (attached) U.AttachThreadInput(me, fgThread, false); }
     for (int i = 0; i < 6; i++) { if (U.GetForegroundWindow() == h) return true; Thread.Sleep(40); }
     U.keybd_event(0x12, 0, 0, UIntPtr.Zero); U.keybd_event(0x12, 0, 2, UIntPtr.Zero);
@@ -490,11 +504,15 @@ public static class NxWin {
   public static string Focus(string target, string title) {
     IntPtr h = Resolve(target, title);
     if (h == IntPtr.Zero) throw new NxError("not_found", "no visible window matches \"" + (string.IsNullOrEmpty(title) ? target : title) + "\"");
-    if (U.IsIconic(h)) U.ShowWindow(h, 9);
+    if (U.IsIconic(h)) U.ShowWindow(h, 9);   // only a minimised window is restored; otherwise its show state is left alone
     bool ok = ForceForeground(h);
+    // a window that was asked to the front is never left hidden: typing would go into a window the person cannot see
+    bool reshown = false;
+    if (!U.IsWindowVisible(h)) { U.ShowWindow(h, 5); reshown = true; }
     string t = TitleOf(h);
+    if (!U.IsWindowVisible(h)) throw new NxError("hidden_window", "\"" + t + "\" is hidden and could not be shown");
     if (!ok) throw new NxError("foreground_refused", "Windows did not bring \"" + t + "\" to the front");
-    return "\"foreground\":true,\"title\":" + NxJ.S(t);
+    return "\"foreground\":true,\"title\":" + NxJ.S(t) + ",\"reshown\":" + NxJ.B(reshown);
   }
   /// WM_CLOSE: asks the window to close (a program may show a save prompt; nothing is answered)
   public static string Close(string target) {

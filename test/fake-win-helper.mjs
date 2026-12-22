@@ -43,7 +43,7 @@ function handle(r) {
     case 'windows': return { windows: wins() };
     case 'front': return { fg: fg() };
     case 'state': return { fg: fg(), windows: wins(), ...S.cursor, blocked: blocked() };
-    case 'focus': { if (r.target === 'nothing') throw new Error('not_found|no visible window matches "nothing"'); if (r.target === 'stubborn') throw new Error('foreground_refused|Windows did not bring "stubborn" to the front'); return { foreground: true, title: S.windows[0].title }; }
+    case 'focus': { if (r.target === 'nothing') throw new Error('not_found|no visible window matches "nothing"'); if (r.target === 'stubborn') throw new Error('foreground_refused|Windows did not bring "stubborn" to the front'); return { foreground: true, title: S.windows[0].title, reshown: r.target === 'shy' }; }
     case 'launch': return { pid: 999 };
     case 'close': { S.windows = S.windows.filter(w => w.id !== r.target); return { closed: true }; }
     case 'blocked': return { blocked: blocked() };

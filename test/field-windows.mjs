@@ -29,7 +29,8 @@ process.env.NEXUS_DESKTOP_STOP_FILE = 'home';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nx-field-'));
 const home = path.join(dir, 'home'); fs.mkdirSync(home);
 const results = []; const sleep = ms => new Promise(r => setTimeout(r, ms));
-let form = null, d = null; const closeNotepad = [];
+let form = null, other = null, d = null; const closeNotepad = [];
+const stopForm = p => { try { p?.kill(); } catch { /* gone */ } try { if (p?.pid) execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ } };
 
 // A task that fails half way can leave its dialog or a menu open, which would fail the later tasks for the wrong reason: close them (Escape, only into our own windows).
 async function recover() {
@@ -67,7 +68,8 @@ try {
   await check('screenshot returns a PNG of the expected size', async () => { const r = await act({ action: 'screenshot' }); const im = r.content.find(c => c.type === 'image'); const b = Buffer.from(im.data, 'base64'); must(b.subarray(1, 4).toString() === 'PNG', 'not a PNG'); must(!shotSize || (b.readUInt32BE(16) === shotSize[0] && b.readUInt32BE(20) === shotSize[1]), `size ${b.readUInt32BE(16)}x${b.readUInt32BE(20)}, expected ${shotSize?.join('x')}`); return`${b.readUInt32BE(16)}x${b.readUInt32BE(20)}, ${b.length} bytes`; });
 
   // ---- the test form
-  form = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(here, 'field-windows.ps1'), '-Dir', dir], { stdio: 'ignore', windowsHide: false });
+  const openForm = (...more) => spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(here, 'field-windows.ps1'), '-Dir', dir, ...more], { stdio: 'ignore', windowsHide: false });
+  form = openForm();
   await check('the test form opens and reports its layout', async () => { const s = await waitState(s => s.ready && s.layout?.ok, 20000); must(s?.ready, 'the form never reported ready'); return `form at ${s.layout.form.join(',')}`; });
   await act({ action: 'focus_window', window: 'Nexus Field Form', screenshot: false }).catch(() => {});
   await sleep(500);
@@ -98,6 +100,23 @@ try {
   await check('UI Automation: toggle a check box (press)', async () => { await act({ action: 'scan', window: 'Nexus Field Form', screenshot: false }); await act({ action: 'press', label: 'Word wrap' }); const st = await waitState(x => x.checked); must(st.checked === true, 'not checked'); });
   await check('UI Automation: set_value on a text box reads back', async () => { await act({ action: 'scan', window: 'Nexus Field Form', screenshot: false }); const r = await d.handle({ action: 'set_value', label: 'txtName', text: 'viaUIA' }); if (r.isError) throw new Error(T(r).slice(0, 200)); });
   await check('run: if / else on a window condition', async () => { const r = await act({ action: 'run', script: 'if window Nexus Field Form\nkey ctrl+Home\nelse\nkey Escape\nend\nreturn text' }); must(/script ok/.test(T(r)), T(r).slice(0, 200)); });
+  // focus_window on a window that is NOT in front (a second form of another process, then the first one again) and on a minimised one: each must end visible and in front
+  await check('focus_window: a window that is not in front comes forward and stays visible (a minimised one is restored)', async () => {
+    other = openForm('-Other');
+    try {
+      const find = async title => T(await act({ action: 'windows' })).split('\n').map(l => l.split('\t')).find(c => c[1] === title)?.[0] ?? '';
+      let o = '', f = ''; const t = Date.now(); while (Date.now() - t < 20000 && !(o && f)) { o = await find('Nexus Field Other'); f = await find('Nexus Field Form'); if (!(o && f)) await sleep(200); }
+      must(o && f, 'the two forms were not both listed'); await sleep(500);
+      const facts = async id => { const r = await d.backend.client.call('inspect', { target: id }); return { visible: r.target?.visible, iconic: r.target?.iconic, front: r.fg?.id === r.target?.id, style: r.target?.style }; };
+      let switches = 0;
+      const focus = async (id, what) => { const was = await facts(id); const r = await act({ action: 'focus_window', window: id, screenshot: false }); await sleep(300); const now = await facts(id);
+        must(now.visible && !now.iconic && now.front && !/shown again/.test(T(r)), `${what}: before ${JSON.stringify(was)}, after ${JSON.stringify(now)}; the tool said: ${T(r).slice(0, 160)}`); if (!was.front) switches++; };
+      await focus(o, 'the other form'); await focus(f, 'the first form, behind the other'); await focus(o, 'the other form, behind the first');
+      await act({ action: 'key', text: 'm', screenshot: false }); await sleep(500); must((await facts(o)).iconic, 'the other form did not minimise');
+      await focus(f, 'the first form'); await focus(o, 'the minimised form');
+      must(switches >= 3, `only ${switches} of the focus calls had a window that was not in front already`); return `${switches} windows brought forward`;
+    } finally { stopForm(other); other = null; await d.handle({ action: 'focus_window', window: 'Nexus Field Form', screenshot: false }); }
+  });
   await check('failure report: a wait that cannot hold stops at its step with a frame', async () => { const r = await d.handle({ action: 'run', script: 'wait_until window No Such Window At All timeout=600\nkey a', screenshot: false }); must(r.isError && /script STOPPED at line 1/.test(T(r)), T(r).slice(0, 300));
     // the tool drops a failure frame it cannot take without saying why: take one directly so the reason shows
     if (!r.content.some(c => c.type === 'image')) throw new Error(`the failure report has no frame; a shot now says: ${T(await d.handle({ action: 'shot', scale: 0.5 })).slice(0, 400)}`); });
@@ -137,8 +156,7 @@ try {
   try { if (!personStopped()) for (const id of closeNotepad) { await d?.handle({ action: 'focus_window', window: id, screenshot: false }); await d?.handle({ action: 'key', text: 'alt+F4', screenshot: false }); await sleep(700);
       // the "save changes?" prompt is a window titled just Notepad: name it, or the front-window guard refuses the n (the front window changed)
       const w = T(await d.handle({ action: 'windows' })); if (/\tNotepad\t/.test(w)) await d.handle({ action: 'key', text: 'n', expect_front: '\u2014 Notepad$', screenshot: false }); } } catch { /* best effort */ }
-  try { form?.kill(); } catch { /* gone */ }
-  try { execFileSync('taskkill', ['/PID', String(form?.pid ?? 0), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ }
+  stopForm(other); stopForm(form);
   try { await d?.close(); } catch { /* best effort */ }
   await sleep(300); try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* a handle may linger; the temp folder is harmless */ }
 }

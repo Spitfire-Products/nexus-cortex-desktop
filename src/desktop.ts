@@ -2278,7 +2278,7 @@ export function createDesktop(o: DesktopOptions) {
         // 0.13 (#89: focus_window {app:'iTerm2', title} ignored title and raised the same window for two titles): a title (or app + window) picks the WINDOW inside the app
         const title: string | undefined = typeof a.title === 'string' && a.title ? a.title : a.app && a.window ? a.window : undefined;
         if (!w) throw new Error('focus_window needs `window` (window id, title, or app name) — `app` also accepted');
-        if (!backend.frontApp) { await backend.focus(w, { title }); return after(`focused ${title ?? w}`, true); }   // X11: no front-app read, nothing to verify
+        if (!backend.frontApp) { const note = await backend.focus(w, { title }); return after(`focused ${title ?? w}${note ? ` — ${note}` : ''}`, true); }   // X11: no front-app read, nothing to verify
         // 0.12.2: VERIFY (field: System Events `frontmost` returned ok while the front app never changed). Order: backend.focus (macOS: System Events
         // frontmost of the process) → re-read the front app → if unchanged, activate BY APP NAME (a VM process name also as "Parallels Desktop") → re-read.
         const before = await frontNow(); const errs: string[] = [];

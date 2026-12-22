@@ -160,7 +160,10 @@ export function windowsBackend(apps: string[], o: WindowsBackendOptions = {}): D
       const r = await call('windows');
       return ((r.windows as any[]) ?? []).map(w => ({ id: String(w.id), app: String(w.proc ?? ''), ...(num(w.pid) > 0 ? { pid: num(w.pid) } : {}), title: String(w.title ?? ''), x: num(w.x), y: num(w.y), w: num(w.w), h: num(w.h), ...(w.min ? { min: true } : {}) }));
     },
-    async focus(target, opts) { await call('focus', { target, ...(opts?.title ? { title: opts.title } : {}) }, 10_000); },
+    async focus(target, opts) {
+      const r = await call('focus', { target, ...(opts?.title ? { title: opts.title } : {}) }, 10_000);
+      if (r.reshown) return 'the window was hidden after the focus and was shown again';
+    },
     async permissions() { return {}; },   // no macOS-style permissions on Windows (UIPI is checked per input, see mapHelperError)
     async state(): Promise<DeskState> {
       const r = await call('state'); const fg: any = r.fg ?? null;

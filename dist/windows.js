@@ -4,7 +4,7 @@ import {
   helperScriptPath,
   runWindowsDoctor,
   windowsBackend
-} from "./chunk-26BXT6YB.js";
+} from "./chunk-JZMXCWGJ.js";
 import {
   modFor
 } from "./chunk-PWQAHFZV.js";
