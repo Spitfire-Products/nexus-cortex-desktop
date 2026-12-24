@@ -4,7 +4,7 @@ import {
 import {
   createDesktop,
   desktopMode
-} from "./chunk-X4MVWP4B.js";
+} from "./chunk-SVVFIZZD.js";
 import {
   defaultSharedStop,
   runPanic
@@ -124,4 +124,4 @@ export {
   frontReportLines,
   runGuardsCli
 };
-//# sourceMappingURL=chunk-T42MD42S.js.map
+//# sourceMappingURL=chunk-QPDA7QZN.js.map

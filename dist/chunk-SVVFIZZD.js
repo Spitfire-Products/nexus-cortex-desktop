@@ -2,6 +2,10 @@ import {
   windowsBackend
 } from "./chunk-K2PCBSLB.js";
 import {
+  nativeCoreBackend,
+  nativeCoreLever
+} from "./chunk-XPWPNKAU.js";
+import {
   RunawayGuard,
   appendLedger,
   createsWindow,
@@ -219,7 +223,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.15.1";
+var VERSION = "0.16.0";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -1168,12 +1172,18 @@ function desktopMode() {
 function createDesktop(o) {
   const apps = o.apps ?? (process.env.NEXUS_BROWSER_DESKTOP_APPS ? process.env.NEXUS_BROWSER_DESKTOP_APPS.split(",").map((s) => s.trim()).filter(Boolean) : DEFAULT_APPS);
   const unattended = o.unattended ?? isUnattended();
-  const macReal = !o.backend && process.platform === "darwin" && o.mode === "real";
+  const coreOn = !o.backend && nativeCoreLever();
+  if (coreOn && o.mode === "virtual" && process.platform === "darwin") throw new Error("NEXUS_DESKTOP=virtual is a separate Linux X display; the Nexus desktop core drives this Mac itself: set NEXUS_DESKTOP=real, or unset NEXUS_DESKTOP_CORE");
+  const macReal = !o.backend && !coreOn && process.platform === "darwin" && o.mode === "real";
   let policy;
   const hooks = { mayPrompt: () => !unattended, known: (r) => policy.known(r) };
-  const winReal = !o.backend && process.platform === "win32";
+  const winReal = !o.backend && !coreOn && process.platform === "win32";
   if (winReal && o.mode !== "real") throw new Error("NEXUS_DESKTOP=virtual is a separate Linux X display; on Windows the desktop tool drives the real desktop: set NEXUS_DESKTOP=real");
-  const rawBackend = o.backend ?? (macReal ? macBackend(apps, void 0, hooks) : winReal ? windowsBackend(apps) : x11Backend(o.display ?? process.env.NEXUS_BROWSER_DESKTOP_DISPLAY ?? (o.mode === "virtual" ? ":99" : process.env.DISPLAY ?? ":0"), apps));
+  const x11Display = () => o.display ?? process.env.NEXUS_BROWSER_DESKTOP_DISPLAY ?? (o.mode === "virtual" ? ":99" : process.env.DISPLAY ?? ":0");
+  let pointerReader;
+  const pointer = () => (pointerReader ??= process.platform === "darwin" ? macBackend(apps) : x11Backend(x11Display(), apps)).cursor();
+  const rawBackend = o.backend ?? (coreOn ? nativeCoreBackend(apps, { pointer }) : macReal ? macBackend(apps, void 0, hooks) : winReal ? windowsBackend(apps) : x11Backend(x11Display(), apps));
+  const gated = rawBackend.gated === true;
   policy = createPermissionPolicy({ active: macReal || !!o.permissionProbe, unattended, home: o.home, probe: o.permissionProbe ?? (macReal ? macProbe() : void 0), host: o.hostApp ?? detectHostApp() });
   const backend = policy.wrap(rawBackend);
   const maxW = o.maxWidth ?? Number(process.env.NEXUS_BROWSER_DESKTOP_MAX_WIDTH ?? 1280);
@@ -2941,6 +2951,7 @@ ${v.line}` : ""}`;
   }
   async function act(a) {
     const t0 = Date.now();
+    if (gated && /^(osa|macshortcut|guest_[a-z_]+)$/.test(a.action)) throw new Error(`${a.action} is not available with the native core backend: it would reach the computer around the core's gate. Nothing was run.`);
     if (a.action === "lease") return leaseOp(a);
     if (a.action === "ack_runaway") {
       const r = runaway.ack(a.reason);
@@ -3042,7 +3053,14 @@ ${hotkeyCatalog(platformOf(a))}` }] };
         if (changed) await sleep(settleCfg.mode === "fixed" ? 120 : 60);
         settled = ` \u2014 settled: ${changed ? "changed" : "timeout"} (${Date.now() - t1} ms)`;
       } else settled = await settleWait(600);
-      let { s, front } = await shotWithFront();
+      let first;
+      try {
+        first = await shotWithFront();
+      } catch (e) {
+        if (!gated) throw e;
+        return { content: [text(`${msg}${settled} \u2014 done, but no screenshot: ${String(e?.message ?? e).slice(0, 300)}`)] };
+      }
+      let { s, front } = first;
       if (settledHash && settledHash.outcome !== "cap" && process.env.NEXUS_DESKTOP_SETTLE_VERIFY !== "0") {
         const h1 = await screenHash(boxPx(settledHash.roi, g), true).catch(() => null);
         if (h1 !== null && !settledHash.seen.has(h1)) {
@@ -4025,4 +4043,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-X4MVWP4B.js.map
+//# sourceMappingURL=chunk-SVVFIZZD.js.map

@@ -8,7 +8,7 @@ import {
   runDoctor,
   runPermissionsCli,
   runSetupPermissions
-} from "./chunk-SQOSWATQ.js";
+} from "./chunk-ZJJO5X2M.js";
 import {
   VERBS,
   VERB_BY_NAME,
@@ -58,9 +58,11 @@ import {
   x11TypeDelay,
   xdoKey,
   xwdHash
-} from "./chunk-X4MVWP4B.js";
+} from "./chunk-SVVFIZZD.js";
 import "./chunk-K2PCBSLB.js";
 import "./chunk-PWQAHFZV.js";
+import "./chunk-XPWPNKAU.js";
+import "./chunk-IMYRA4VV.js";
 import "./chunk-45N44FP4.js";
 import "./chunk-MUISJ7NA.js";
 import {

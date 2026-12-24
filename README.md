@@ -226,6 +226,56 @@ The older optional `guest/nexus-guest-uia.ps1` (a file-bridge helper for a Windo
 
 The kit uses a stop file in its own temporary home, so its failsafe check does not leave your machine stopped. It still honours your per-user stop file (`%USERPROFILE%\.nexus-cortex\DESKTOP_STOP`): while that file exists the kit does not start. Versions of the kit before 0.15.1 left that file behind; delete it once.
 
+## The native core backend (experimental, off by default)
+
+With `NEXUS_DESKTOP_CORE=1` the desktop is read and driven by the **Nexus desktop core**, a separate program with its own gate (scoped tokens, an act allow-list, secure-field rules, approvals, an
+intent log), instead of by the backends built into this package. **The core is not part of this package and is not released yet**: without it this setting is of no use. Unset (the default),
+nothing changes.
+
+```bash
+nexus-core-gate serve --data <dir> --act-allow <app>                 # prints "socket <path>"
+nexus-core-gate token create --data <dir> --label agent --scope observe --scope capture   # while the core is stopped; printed once
+# save the token in a file only you can read (chmod 600), then
+export NEXUS_DESKTOP_CORE=1
+export NEXUS_DESKTOP_CORE_SOCKET=<path>            # or NEXUS_DESKTOP_CORE_DATA=<dir>
+export NEXUS_DESKTOP_CORE_TOKEN_FILE=<file>
+```
+
+| Variable | What it does |
+|---|---|
+| `NEXUS_DESKTOP_CORE` | `1` (or `true` / `on` / `yes`) uses the core; unset, `0`, `false`, `off`, `no` = the built-in backends; any other value is an error |
+| `NEXUS_DESKTOP_CORE_SOCKET` | the core's unix socket (absolute path). Wins over the next one |
+| `NEXUS_DESKTOP_CORE_DATA` | the core's data folder: the socket is `<dir>/run/core.sock`, or the short folder under `/tmp` the core uses when that path is too long |
+| `NEXUS_DESKTOP_CORE_TOKEN_FILE` | a file holding one caller token |
+| `NEXUS_DESKTOP_CORE_TIMEOUT_MS` | how long one request may take (default 5000; longer for typing and screen capture) |
+
+**There is no fallback.** A core that is not running is an error that says how to start it, never a quiet switch to synthetic input. What the core refuses (a secure field, an application that is
+not on its allow-list, an element that changed, a bad token, a missing scope, an act waiting for approval) reaches the caller as an error with the core's reason code and sentence; it is not
+retried another way. An act whose answer was lost is reported as unknown and never sent twice. For the same reason `osa`, `macshortcut` and the `guest_*` actions are refused with this backend.
+
+**The guards of this package stay in front** (stop file, failsafe spot, lease, runaway guard, front-window guard, launch allow-list, audit log), and the core applies its own after them. The core
+has no pointer read, so the failsafe reads the pointer position with the platform's own read-only call (`xdotool` on Linux). The core has its own allow-lists too (`--act-allow`,
+`--launch-allow`): an application must pass both.
+
+**Connection and files.** Only a unix socket; no TCP, no host name. The socket and the token file must belong to you and be closed to everyone else, or they are refused. The protocol is one JSON
+object per line: `{"v":1,"id":n,"op":"hello"|"roster"|"tree"|"act","token":...,"args":...}`, answered by `ok:true` with a result or `ok:false` with a code and a message. A version other than 1 is
+refused after `hello`, before the token is sent.
+
+**What the core must offer, and what is not there yet** (the capability table of this backend is `NATIVE_CORE_CAPABILITIES`, export `./native-core`):
+
+- Scopes: `observe` for windows and elements, `capture` for screenshots (without it an action is done and the result says there is no screenshot), `act.pointer` / `act.keys` / `act.window` /
+  `act.launch` for acting, `act.coords` for clicks at coordinates, each with a standing grant: this backend does not handle approvals.
+- **Linux (X11):** window list, state and screen capture only. The core has no act side on Linux (every act is refused `no_act_side`) and reads no element tree (`scan` lists windows).
+- **macOS:** window list and element tree (untested with this backend on a real Mac). A default build of the core has no act side and no screen capture, so most of the `desktop` tool cannot work
+  with it yet.
+- **Windows:** no side at all; the setting is an error there.
+- Not offered by the core: drag, a delay between typed characters, a chosen paste key, menus by name, closing windows (`cleanup`), system dialog detection.
+- Typed text and keys with no element address go to a window only after you have scanned it (the core's rule); otherwise they are refused `no_target`.
+- Screen change detection reads whole captures (the core has no cheap hash), so settling costs more than with the built-in backends.
+
+Tests (in the repository, both part of `npm test`): `test/native-core.mjs` runs against a fake core; `test/native-core-live.mjs` runs against the real binary when `NEXUS_CORE_GATE_BIN` points at
+it, and otherwise prints one line that it skipped. Run so far: Linux only, the core's demo desktop and its X11 read side on a virtual display.
+
 ## Stopping it
 
 - **Failsafe:** park the mouse cursor on the failsafe spot to stop the agent at once. On macOS that's the **middle of the top edge**
@@ -675,7 +725,7 @@ Only the field checks and the probe are in the package (under `node_modules/@nex
 | `test/field-windows.mjs` (+ `test/field-windows.ps1`) | the Windows field check (see "Field test on Windows") |
 | `test/probe-ax-windows.mjs` | the read-only probe of what the macOS Accessibility API answers (see "The window list") |
 
-Every other test file named in this README is **in the repository only** and is not in the package, so `node test/<name>` fails from an installed copy: `test/desktop.mjs`, `test/verbs-parity.mjs`, `test/verbs-gates.mjs`, `test/verbs-x11.mjs` (with `test/verbs-fake.mjs` and `test/fixtures/web-verb-schema.json`), `test/windows.mjs`, `test/settle-cost.mjs`, `test/desktop-mac-permcheck.mjs`, `test/permissions.mjs`, `test/axwindows.mjs`, `test/machash.mjs`, `test/fieldmac-cleanup.mjs`, `test/fieldmac-runaway.mjs`, `test/busy-settle.mjs` and everything under `test/speed/`. The `npm test` script of the repository runs several of them; an installed copy has no such script. Where this README names one of these files it is describing what was checked, not something you can run from the package.
+Every other test file named in this README is **in the repository only** and is not in the package, so `node test/<name>` fails from an installed copy: `test/desktop.mjs`, `test/verbs-parity.mjs`, `test/verbs-gates.mjs`, `test/verbs-x11.mjs` (with `test/verbs-fake.mjs` and `test/fixtures/web-verb-schema.json`), `test/windows.mjs`, `test/settle-cost.mjs`, `test/desktop-mac-permcheck.mjs`, `test/permissions.mjs`, `test/axwindows.mjs`, `test/machash.mjs`, `test/fieldmac-cleanup.mjs`, `test/fieldmac-runaway.mjs`, `test/busy-settle.mjs`, `test/native-core.mjs`, `test/native-core-live.mjs` and everything under `test/speed/`. The `npm test` script of the repository runs several of them; an installed copy has no such script. Where this README names one of these files it is describing what was checked, not something you can run from the package.
 
 ## Mac field check (run this ONE script)
 
@@ -730,6 +780,9 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 
 ## Changes
 
+- **0.16.0** — a new backend, experimental and OFF by default: `NEXUS_DESKTOP_CORE=1` reads and drives the desktop through the Nexus desktop core's local socket (see "The native core backend"). No
+  fallback to the built-in backends when it is set; with it unset the choice of backend is unchanged. New exports `./native-core` and `./native-core-protocol`. Run on Linux only, against a fake and
+  against the real core (demo desktop, X11 read side); never on macOS.
 - **0.15.1** — Windows backend, after its first runs on real Windows. In order of importance:
   - **`focus_window` on Windows could HIDE the window it focused (0.14.0 and 0.15.0: the helper's first `ShowWindow` call): fixed.** The helper is started hidden, and Windows applies that start setting to the first `ShowWindow` a process makes, whatever it asks for. The helper now uses up that call on its own off-screen window, shows a window only to restore it when minimised, checks after focusing that it is visible, and says so if it had to show it again.
   - Screen capture now works on Windows PowerShell 5.1 (`screenshot`, `press`, `wait_change`, the frame of a failed `run`): .NET Framework rejects `SourceCopy | CaptureBlt` in `Graphics.CopyFromScreen`, so the capture is a direct `BitBlt`.
@@ -771,6 +824,7 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 | Variable | Default | What it does |
 |---|---|---|
 | `NEXUS_DESKTOP` | off | `virtual` or `real`, set by `cortex desktop enable` |
+| `NEXUS_DESKTOP_CORE` (+ `_SOCKET`, `_DATA`, `_TOKEN_FILE`, `_TIMEOUT_MS`) | off | experimental: use the Nexus desktop core, see [The native core backend](#the-native-core-backend-experimental-off-by-default) |
 | `NEXUS_BROWSER_DESKTOP_APPS` | see above | Comma-separated app names `launch` may open |
 | `NEXUS_BROWSER_DESKTOP_FAILSAFE` | `top` (macOS), `tl` (Linux) | The stop spot, or `off` |
 | `NEXUS_BROWSER_DESKTOP_MAX_WIDTH` | `1280` | Screenshot width the model sees |

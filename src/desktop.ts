@@ -25,12 +25,13 @@ import { compileProgram, runProgram, humanLabel, type Frame, type ProgramIO, typ
 import { AxWindowsError, JXA_WINDOWS_SYSTEM_EVENTS, describeWindowProblems, listFromSystemEvents, listWindowsAx, readAxListing, windowListProblems, type AxRead } from './axwindows.js';
 import { fromRequest } from './act.js';
 import { windowsBackend } from './backends/windows.js';
+import { nativeCoreBackend, nativeCoreLever } from './backends/native-core.js';
 import { RunawayGuard, createsWindow, parseWindowRows, newWindows, readLedger, writeLedger, appendLedger, openLedgerRows, defaultSharedStop, stopFileActive, registerServer, type WinRowInfo } from './guards.js';
 import type { Region4 } from './desktop-script.js';
 import { closest, hotkeyFor, hotkeyCatalog, comboToKeyEquivalent, keyEquivalentTitle, parseKeyEquivalents, parseLine, substitute, MACRO_NAME, type HotkeyPlatform, validateScript, formatValidateReport, parseMenuList } from './desktop-script.js';
 
 type Mode = 'virtual' | 'real';
-const VERSION = '0.15.1';
+const VERSION = '0.16.0';
 /** The version of the code in THIS process (0.12.2: exported for the `--version` flag and tests). */
 export const DESKTOP_VERSION = VERSION;
 /** 0.12.2: the version in the package.json on disk next to the running code, re-read at every call (null = unreadable). A long-lived MCP server keeps
@@ -755,16 +756,26 @@ export function createDesktop(o: DesktopOptions) {
   const apps = o.apps ?? (process.env.NEXUS_BROWSER_DESKTOP_APPS ? process.env.NEXUS_BROWSER_DESKTOP_APPS.split(',').map(s => s.trim()).filter(Boolean) : DEFAULT_APPS);
   // 0.13 permission policy: ON for the real macOS backend (or whenever a probe is injected). Unattended = refuse before any call that could raise a dialog.
   const unattended = o.unattended ?? isUnattended();
-  const macReal = !o.backend && process.platform === 'darwin' && o.mode === 'real';
+  // 0.16 (experimental, off by default): NEXUS_DESKTOP_CORE=1 = the desktop is read and driven by the Nexus desktop core over its local socket (backends/native-core.ts), on every platform it has,
+  // and by NOTHING else: no core = an error here, never the built-in backend in its place. Unset = none of this is read and the choice below is the one it was.
+  const coreOn = !o.backend && nativeCoreLever();
+  if (coreOn && o.mode === 'virtual' && process.platform === 'darwin') throw new Error('NEXUS_DESKTOP=virtual is a separate Linux X display; the Nexus desktop core drives this Mac itself: set NEXUS_DESKTOP=real, or unset NEXUS_DESKTOP_CORE');
+  const macReal = !o.backend && !coreOn && process.platform === 'darwin' && o.mode === 'real';
   let policy!: PermissionPolicy;
   const hooks: MacHooks = { mayPrompt: () => !unattended, known: (r) => policy.known(r) };
   // 0.14: on a Windows host (or in a Windows VM) the backend is the long-lived PowerShell helper (backends/windows.ts). Windows has one mode: the user's own desktop.
-  const winReal = !o.backend && process.platform === 'win32';
+  const winReal = !o.backend && !coreOn && process.platform === 'win32';
   if (winReal && o.mode !== 'real') throw new Error('NEXUS_DESKTOP=virtual is a separate Linux X display; on Windows the desktop tool drives the real desktop: set NEXUS_DESKTOP=real');
-  const rawBackend: DesktopBackend = o.backend ?? (macReal
-    ? macBackend(apps, undefined, hooks)
+  const x11Display = () => o.display ?? process.env.NEXUS_BROWSER_DESKTOP_DISPLAY ?? (o.mode === 'virtual' ? ':99' : (process.env.DISPLAY ?? ':0'));
+  // the core has no pointer read and the fail-safe spot needs one: the platform's own read-only call (never an input route)
+  let pointerReader: DesktopBackend | undefined;
+  const pointer = () => (pointerReader ??= process.platform === 'darwin' ? macBackend(apps) : x11Backend(x11Display(), apps)).cursor();
+  const rawBackend: DesktopBackend = o.backend ?? (coreOn
+    ? nativeCoreBackend(apps, { pointer })
+    : macReal ? macBackend(apps, undefined, hooks)
     : winReal ? windowsBackend(apps)
-    : x11Backend(o.display ?? process.env.NEXUS_BROWSER_DESKTOP_DISPLAY ?? (o.mode === 'virtual' ? ':99' : (process.env.DISPLAY ?? ':0')), apps));
+    : x11Backend(x11Display(), apps));
+  const gated = (rawBackend as { gated?: boolean }).gated === true;
   policy = createPermissionPolicy({ active: macReal || !!o.permissionProbe, unattended, home: o.home, probe: o.permissionProbe ?? (macReal ? macProbe() : undefined), host: o.hostApp ?? detectHostApp() });   // refusals are audited by handle() (err_class permission_refused + needs)
   const backend: DesktopBackend = policy.wrap(rawBackend);
   const maxW = o.maxWidth ?? Number(process.env.NEXUS_BROWSER_DESKTOP_MAX_WIDTH ?? 1280);
@@ -1856,6 +1867,7 @@ export function createDesktop(o: DesktopOptions) {
   }
   async function act(a: any): Promise<{ content: any[]; isError?: boolean }> {
     const t0 = Date.now();
+    if (gated && /^(osa|macshortcut|guest_[a-z_]+)$/.test(a.action)) throw new Error(`${a.action} is not available with the native core backend: it would reach the computer around the core's gate. Nothing was run.`);
     if (a.action === 'lease') return leaseOp(a);
     if (a.action === 'ack_runaway') { const r = runaway.ack(a.reason); return { content: [{ type: 'text', text: r.message }], ...(r.ok ? {} : { isError: true }) }; }
     if (a.action === 'cleanup') return cleanupOp(a);
@@ -1924,7 +1936,10 @@ export function createDesktop(o: DesktopOptions) {
         if (changed) await sleep(settleCfg.mode === 'fixed' ? 120 : 60);   // let a transition finish
         settled = ` — settled: ${changed ? 'changed' : 'timeout'} (${Date.now() - t1} ms)`;
       } else settled = await settleWait(600);
-      let { s, front } = await shotWithFront();
+      let first: { s: Shot; front: string | null };
+      // 0.16 (native core only): the core may refuse the screen read (a token without the capture scope) AFTER it has done the action: say "done, no screenshot", never that the action failed
+      try { first = await shotWithFront(); } catch (e: any) { if (!gated) throw e; return { content: [text(`${msg}${settled} — done, but no screenshot: ${String(e?.message ?? e).slice(0, 300)}`)] }; }
+      let { s, front } = first;
       // 0.14 VERIFY after the capture: the screenshot itself takes ~250 ms, so the region can still repaint after the settle returned (the fixed 600 ms wait had the same tail). One cheap hash of
       // the SAME region AFTER the capture; a state not seen while settling (a blinking caret flips between two) means the frame is stale: settle once more and recapture, ONCE.
       // rc2: never when the settle ended on the cap (the region never held still: a second settle cannot converge either; the frame is returned and the result says `settle: cap`).

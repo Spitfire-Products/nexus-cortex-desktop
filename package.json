@@ -1,6 +1,6 @@
 {
   "name": "@nexus-cortex/desktop",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "description": "Host-computer control for AI agents: screen, mouse, keyboard, native-app accessibility perception (macOS AX, Windows-guest UI Automation), app profiles and an event feed \u2014 as one MCP tool, `desktop`. Off unless NEXUS_BROWSER_DESKTOP=virtual|real.",
   "type": "module",
   "main": "./dist/index.js",
@@ -18,7 +18,9 @@
     "./observe": "./dist/observe.js",
     "./backend": "./dist/backend.js",
     "./windows": "./dist/windows.js",
-    "./windows-protocol": "./dist/windows-protocol.js"
+    "./windows-protocol": "./dist/windows-protocol.js",
+    "./native-core": "./dist/native-core.js",
+    "./native-core-protocol": "./dist/native-core-protocol.js"
   },
   "files": [
     "dist",
@@ -37,7 +39,7 @@
   "scripts": {
     "build": "rm -rf dist && node build.mjs",
     "clean": "rm -rf dist",
-    "test": "node test/desktop.mjs && node test/permissions.mjs && node test/axwindows.mjs && node test/machash.mjs && node test/fieldmac-cleanup.mjs && node test/fieldmac-runaway.mjs && node test/settle-cost.mjs && node test/verbs-parity.mjs && node test/verbs-gates.mjs && node test/verbs-x11.mjs && node test/verbs-mcp.mjs && node test/verbs-mcp.mjs --fresh"
+    "test": "node test/desktop.mjs && node test/permissions.mjs && node test/axwindows.mjs && node test/machash.mjs && node test/fieldmac-cleanup.mjs && node test/fieldmac-runaway.mjs && node test/settle-cost.mjs && node test/verbs-parity.mjs && node test/verbs-gates.mjs && node test/verbs-x11.mjs && node test/verbs-mcp.mjs && node test/verbs-mcp.mjs --fresh && node test/native-core.mjs && node test/native-core-live.mjs"
   },
   "license": "(AGPL-3.0-only OR LicenseRef-Spitfire-Commercial)",
   "engines": {
