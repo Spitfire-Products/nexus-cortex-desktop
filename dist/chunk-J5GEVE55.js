@@ -4,13 +4,14 @@ import {
 import {
   nativeCoreBackend,
   nativeCoreLever
-} from "./chunk-JV3E2ROX.js";
+} from "./chunk-VVHBL2FS.js";
 import {
   CORE_REASONS,
+  CORE_UNKNOWN_OUTCOME,
   CoreRefusal,
   coreKeys,
   isPrintableKey
-} from "./chunk-IC4SPJBZ.js";
+} from "./chunk-VN7ZNZIH.js";
 import {
   RunawayGuard,
   appendLedger,
@@ -51,7 +52,7 @@ import {
   diffState,
   isDialogWin,
   mergeLight
-} from "./chunk-WVP2DYUT.js";
+} from "./chunk-DSMF4WN3.js";
 import {
   AX,
   SETUP_COMMAND,
@@ -76,10 +77,10 @@ import {
   compileProgram,
   humanLabel,
   runProgram
-} from "./chunk-LWX3WYAI.js";
+} from "./chunk-IMZY2UQR.js";
 import {
   fromRequest
-} from "./chunk-BQPZAF37.js";
+} from "./chunk-TK6Q77J4.js";
 import {
   MACRO_NAME,
   closest,
@@ -93,7 +94,7 @@ import {
   parseMenuList,
   substitute,
   validateScript
-} from "./chunk-OEKL233X.js";
+} from "./chunk-X4BAL5BW.js";
 import {
   AxWindowsError,
   JXA_WINDOWS_SYSTEM_EVENTS,
@@ -229,7 +230,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.16.1";
+var VERSION = "0.16.2";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -1198,10 +1199,20 @@ function createDesktop(o) {
   const gated = rawBackend.gated === true;
   const coreClient = gated ? rawBackend.client : void 0;
   const auditError = (m, e) => {
+    if (gated && e instanceof CoreRefusal) return e.code;
     const c = gated ? /^([a-z][a-z0-9_]*): /.exec(m)?.[1] ?? /the desktop core (?:refused|could not say)[^(]*\(([a-z0-9_]+)\)/.exec(m)?.[1] : void 0;
-    if (c && (c in CORE_REASONS || c === "no_result")) return c;
+    if (c && (Object.hasOwn(CORE_REASONS, c) || c === "no_result")) return c;
     const engine = gated && [SyntaxError, RangeError, TypeError, ReferenceError, URIError, EvalError].some((k) => e instanceof k);
     return engine ? `internal error (${e.constructor.name})` : m.slice(0, 300);
+  };
+  const byElement = (a) => gated && !!rawBackend.axAct && (a.action === "set_value" || a.action === "type") && typeof a.ref === "string" && !!a.ref;
+  const unknownOutcome = (m) => /^(uncertain|no_result): /.exec(m)?.[1] ?? /^([a-z0-9_]+): the outcome is UNKNOWN/.exec(m)?.[1] ?? null;
+  const noPictures = () => !!coreClient?.noShots();
+  const noPictureNote = () => {
+    const n = coreClient?.noShots();
+    if (!n || n.said) return "";
+    n.said = true;
+    return ` \u2014 done, but no screenshot: ${n.words} \u2014 this core takes no screenshots (${n.code}): results carry no picture; scan to see the state`;
   };
   const coreFields = (cap) => coreClient ? { ...cap?.sent ?? {}, ...coreClient.hello?.capture_on === true ? { capture: "on" } : {} } : {};
   const loggedKey = (t) => {
@@ -1576,7 +1587,7 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
     src.split("\n").forEach((line, i) => {
       let st;
       try {
-        st = parseLine(substitute(line, vars, i + 1), i + 1);
+        st = parseLine(substitute(line, vars, i + 1), i + 1, { core: gated });
       } catch {
         return;
       }
@@ -1622,6 +1633,7 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
     };
     const g = geo ?? await geometry().catch(() => null);
     const base = {
+      core: gated,
       vars,
       platform: platformOf({}),
       macos: backend.name.startsWith("macos"),
@@ -1673,7 +1685,7 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
     }
     if (op === "save") {
       if (typeof a.script !== "string" || !a.script.trim()) throw new Error("macro save needs script");
-      a.script.split("\n").forEach((l, i) => parseLine(l.replace(/\$\{[A-Za-z_]\w*\}/g, "0"), i + 1));
+      a.script.split("\n").forEach((l, i) => parseLine(l.replace(/\$\{[A-Za-z_]\w*\}/g, "0"), i + 1, { core: gated }));
       fs2.mkdirSync(macroDir, { recursive: true });
       fs2.writeFileSync(macroPath(a.name), JSON.stringify({ name: a.name, description: a.description ?? "", script: a.script, saved_at: (/* @__PURE__ */ new Date()).toISOString() }, null, 1));
       return { content: [text(`saved macro ${a.name} (${a.script.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")).length} steps) \u2014 run with {action:"run", macro:"${a.name}", vars:{\u2026}}`)] };
@@ -1729,7 +1741,7 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
   const elLine = (el, i, g) => {
     const [cx, cy] = centerPx(el, g);
     const label = el.t || el.d;
-    return `${refOf(el, i)}	${el.r.replace(/^AX/, "")}${el.sr ? `/${el.sr.replace(/^AX/, "")}` : ""}	${label ? JSON.stringify(label.slice(0, 80)) : "-"}	@[${cx},${cy}] ${Math.round(el.w / g.f)}\xD7${Math.round(el.h / g.f)}${el.v && el.v !== label ? `	value=${JSON.stringify(el.v.slice(0, 60))}` : ""}${el.vc ? `	(${cutNote(el)})` : ""}${el.e ? "" : "	(disabled)"}${el.f ? "	(focused)" : ""}`;
+    return `${refOf(el, i)}	${el.r.replace(/^AX/, "")}${el.sr ? `/${el.sr.replace(/^AX/, "")}` : ""}${el.st ? ` ${el.st.join(" ")}` : ""}	${label ? JSON.stringify(label.slice(0, 80)) : "-"}	@[${cx},${cy}] ${Math.round(el.w / g.f)}\xD7${Math.round(el.h / g.f)}${el.v && el.v !== label ? `	value=${JSON.stringify(el.v.slice(0, 60))}` : ""}${el.vc ? `	(${cutNote(el)})` : ""}${el.e || el.st ? "" : "	(disabled)"}${el.f && !el.st?.includes("focused") ? "	(focused)" : ""}`;
   };
   const pxRect = (x, y, w, h, f) => [x, y, w, h].every((v) => typeof v === "number" && Number.isFinite(v)) ? { x: Math.round(x / f), y: Math.round(y / f), w: Math.round(w / f), h: Math.round(h / f) } : { x: 0, y: 0, w: 0, h: 0 };
   async function verbWindows(g) {
@@ -1757,11 +1769,12 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
   const secure = (el) => /SecureTextField/.test(`${el.r} ${el.sr ?? ""}`);
   const preflightOn = () => preflightEnabled(process.env, o.preflight);
   const ownerOf = (x) => ({ id: String(x.id), ...tagId(idKindFor(backend.name, "state"), String(x.id)) ? { ident: tagId(idKindFor(backend.name, "state"), String(x.id)) } : {}, ...x.pid ? { pid: x.pid } : {}, app: x.app, th: titleHash(x.title), x: x.x, y: x.y, w: x.w, h: x.h });
-  async function scanOwner(g, app, windowTitle) {
+  async function scanOwner(g, app, windowTitle, wid) {
     if (!preflightOn()) return { owner: null, why: "the preflight is off (NEXUS_DESKTOP_PREFLIGHT=off)" };
     if (!backend.windowStack) return { owner: null, why: `this backend cannot read the window stack (${backend.name})` };
     try {
-      const own = pickOwner(stackToPx(await backend.windowStack(), g.f), app, windowTitle);
+      const stack = stackToPx(await backend.windowStack(), g.f);
+      const own = pickOwner(wid ? stack.filter((w) => w.id === wid) : stack, app, windowTitle);
       return own ? { owner: { ...own, ident: tagId(idKindFor(backend.name, "stack"), own.id) } } : { owner: null, why: `no window of ${JSON.stringify(app)} was in the window stack at scan time` };
     } catch (e) {
       return { owner: null, why: `the window stack could not be read at scan time: ${String(e?.message ?? e).slice(0, 80)}` };
@@ -1824,6 +1837,7 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
       cy,
       w: Math.round(el.w / g.f),
       h: Math.round(el.h / g.f),
+      ...el.st ? { states: el.st } : {},
       ...el.e ? {} : { disabled: true },
       ...el.f ? { focused: true } : {},
       interactive: interactive(el)
@@ -2143,6 +2157,7 @@ ${el.aid}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : !el.
     const want = typeof a.expect_front === "string" && a.expect_front ? { re: a.expect_front } : null;
     const named = [typeof a.app === "string" && a.app ? a.app : "", typeof a.window === "string" && a.window ? a.window : ""].filter(Boolean);
     if (!want && !named.length && a.allow_front_change === true) return;
+    if (!want && !named.length && byElement(a)) return;
     if (!want && !named.length && a._in_script && a._focus_set && a.action !== "set_value") return;
     let cur = await frontSignature();
     const say = (why) => new Error(`${what} refused: ${why}. The front window is "${cur ?? "unknown (this backend cannot read it)"}"; nothing was sent. Take a screenshot (it records the front window), focus the target (focus_window), or pass expect_front=<regex> / app / window (+ focus_first:true) or allow_front_change:true.`);
@@ -2645,7 +2660,7 @@ ${(await backend.windows()).split("\n").slice(0, a.limit ?? 12).join("\n")}`);
         throw new Error(`app save needs profile_json (a JSON object): ${e?.message ?? e}`);
       }
       if (!p?.id || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(p.id) || !p.name || !p.match) throw new Error("profile needs id (a-z0-9_-), name and match");
-      for (const m of p.macros ?? []) m.script.split("\n").forEach((l, i) => parseLine(l.replace(/\$\{([A-Za-z_]\w*)\}/g, (_x, k) => m.vars?.[k] ?? "0"), i + 1));
+      for (const m of p.macros ?? []) m.script.split("\n").forEach((l, i) => parseLine(l.replace(/\$\{([A-Za-z_]\w*)\}/g, (_x, k) => m.vars?.[k] ?? "0"), i + 1, { core: gated }));
       return { content: [text(`saved app profile ${p.id} (${saveProfile(p)})`)] };
     }
     throw new Error(`app op ${op}: list | show | run | verify | note | save`);
@@ -2982,6 +2997,23 @@ ${v.line}` : ""}`;
     if (!hit) throw new Error(`no element ${a.role ? `${a.role} ` : ""}${JSON.stringify(a.label)} in the front window (scan lists what is there)`);
     return hit.ref;
   }
+  async function writeElement(a) {
+    const text = (t) => ({ type: "text", text: t });
+    if (!backend.axAct) throw new Error(AX_ONLY);
+    if (typeof a.text !== "string") throw new Error("set_value needs text");
+    if (!a.ref && a.label) a = { ...a, ref: await resolveRef(a) };
+    const el = refEl(a.ref);
+    const insert = a.insert === true;
+    if (insert && !gated) throw new Error("set_value insert:true (text at the caret, nothing cleared) is on the native core backend only: nothing was sent. Without it, set_value replaces the value and type writes at the caret.");
+    const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: insert ? "insert" : "set", value: a.text });
+    if (gated && r.note?.startsWith("read back failed")) return { content: [text(`${insert ? "inserted" : "set"} ${a.text.length} chars ${insert ? "into" : "on"} ${a.ref} \u2014 ${r.note}: scan and check before doing it again`)] };
+    if (insert) {
+      const back = r.v.includes(a.text) ? "read back: the value holds the inserted text" : r.vc ? `read back: ${cutNote(r)}, so the inserted text cannot be checked there` : `read back: the inserted text is NOT in the value (${r.v.length} chars): scan and check before inserting again`;
+      return { content: [text(`inserted ${a.text.length} chars into ${a.ref} at the caret, nothing cleared \u2014 ${back}`)] };
+    }
+    const okv = r.vc ? r.vc === [...a.text].length && a.text.startsWith(r.v) : r.v === a.text;
+    return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) \u2014 read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ""}` : `set ${a.ref}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) \u2014 the field may reformat or refuse direct set; use fill_field instead`)], ...okv ? {} : { isError: true } };
+  }
   async function act(a) {
     const t0 = Date.now();
     if (gated && /^(osa|macshortcut|guest_[a-z_]+)$/.test(a.action)) throw new Error(`${a.action} is not available with the native core backend: it would reach the computer around the core's gate. Nothing was run.`);
@@ -3028,9 +3060,9 @@ ${hotkeyCatalog(platformOf(a))}` }] };
     const g = geo ?? await geometry();
     const text = (s) => ({ type: "text", text: s });
     const img = (s) => ({ type: "image", data: s.png.toString("base64"), mimeType: "image/png" });
-    const settleOn = a.settle_until_change === true && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action);
+    const settleOn = a.settle_until_change === true && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action) && !noPictures();
     const preSig = settleOn ? await changeSig() : null;
-    const adaptiveWait = settleCfg.mode === "adaptive" && typeof a.settle_ms !== "number" && !settleOn && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action) && a.action !== "run";
+    const adaptiveWait = settleCfg.mode === "adaptive" && typeof a.settle_ms !== "number" && !settleOn && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action) && a.action !== "run" && !noPictures();
     let point = null;
     if (adaptiveWait && Array.isArray(a.coordinate)) {
       try {
@@ -3046,7 +3078,7 @@ ${hotkeyCatalog(platformOf(a))}` }] };
         await sleep(Math.max(0, Math.min(5e3, a.settle_ms)));
         return "";
       }
-      if (settleCfg.mode === "adaptive") {
+      if (settleCfg.mode === "adaptive" && !noPictures()) {
         try {
           const mayOpen = /^(launch|menu|hotkey|focus_window|press|shortcut)$/.test(a.action) || createsWindow(a).length > 0 || a.action === "key" && keyNeedsGuard(a.text) === false;
           const post = mayOpen ? await roiNow(g, point).catch(() => null) : preRoi;
@@ -3062,15 +3094,22 @@ ${hotkeyCatalog(platformOf(a))}` }] };
       await sleep(fixedMs);
       return "";
     };
+    const record = async () => {
+      const f = await frontSignature().catch(() => null);
+      if (f) shotFront = f;
+    };
+    const unseen = async (msg, remember, waitMs) => {
+      if (waitMs) await sleep(waitMs);
+      if (remember) await record();
+      return { content: [text(msg + noPictureNote() + softNote)] };
+    };
     const after = async (msg, remember = false) => {
       const want = a.screenshot ?? true;
       if (!want) {
-        if (remember) {
-          const f = await frontSignature().catch(() => null);
-          if (f) shotFront = f;
-        }
+        if (remember) await record();
         return { content: [text(msg + softNote)] };
       }
+      if (noPictures()) return unseen(msg, remember, typeof a.settle_ms === "number" ? Math.max(0, Math.min(5e3, a.settle_ms)) : 300);
       let settled = "";
       if (preSig !== null) {
         const max = Math.max(0, Math.min(5e3, a.settle_ms ?? 1500));
@@ -3087,11 +3126,13 @@ ${hotkeyCatalog(platformOf(a))}` }] };
         if (changed) await sleep(settleCfg.mode === "fixed" ? 120 : 60);
         settled = ` \u2014 settled: ${changed ? "changed" : "timeout"} (${Date.now() - t1} ms)`;
       } else settled = await settleWait(600);
+      if (noPictures()) return unseen(msg + settled, remember, 0);
       let first;
       try {
         first = await shotWithFront();
       } catch (e) {
         if (!gated) throw e;
+        if (noPictures()) return unseen(msg + settled, remember, 0);
         return { content: [text(`${msg}${settled} \u2014 done, but no screenshot: ${String(e?.message ?? e).slice(0, 500)}`)] };
       }
       let { s, front } = first;
@@ -3219,7 +3260,7 @@ ${hotkeyCatalog(platformOf(a))}` }] };
 ${el.d}
 ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0));
         const shown = rows.slice(0, a.limit ?? 120);
-        return { content: [text(`accessibility scan \u2014 ${tree.app} / ${JSON.stringify(tree.window)} \u2014 ${tree.els.length} elements in ${took} ms${tree.timed_out ? ` \u2014 PARTIAL: stopped at the ${Math.round((a.budget_ms ?? 9e4) / 1e3)} s budget (scope it: window + depth 3-5 + a filter; or budget_ms)` : ""}${tree.diag ? ` \u2014 biggest batched node: ${tree.diag.children} children in ${tree.diag.ms} ms (${Object.entries(tree.diag.attr_ms).map(([k, v]) => `${k} ${v}`).join(", ")})` : ""}${tree.events ? ` (${tree.events} Apple Events, ${tree.abatched ?? 0} attribute-batched nodes, ${tree.batch === false ? "properties batch refused \u2192 per-element below 4 children, containers only" : `${tree.batched ?? 0} properties-batched`})` : ""}${tree.truncated ? ' (TRUNCATED at max \u2014 for big windows scope it up front: window:"\u2026", depth:4\u20136, and filter {interactive:true} or {hasText:\u2026}; raise max only if needed)' : ""}; ${rows.length} match${rows.length > shown.length ? `, first ${shown.length} shown` : ""}. Coordinates are screenshot px; act with press {ref} / set_value {ref, text} / grab {ref}.
+        return { content: [text(`accessibility scan \u2014 ${tree.app} / ${JSON.stringify(tree.window)}${tree.pick ? ` \u2014 read ${tree.pick}` : ""} \u2014 ${tree.els.length} elements in ${took} ms${tree.timed_out ? ` \u2014 PARTIAL: stopped at the ${Math.round((a.budget_ms ?? 9e4) / 1e3)} s budget (scope it: window + depth 3-5 + a filter; or budget_ms)` : ""}${tree.diag ? ` \u2014 biggest batched node: ${tree.diag.children} children in ${tree.diag.ms} ms (${Object.entries(tree.diag.attr_ms).map(([k, v]) => `${k} ${v}`).join(", ")})` : ""}${tree.events ? ` (${tree.events} Apple Events, ${tree.abatched ?? 0} attribute-batched nodes, ${tree.batch === false ? "properties batch refused \u2192 per-element below 4 children, containers only" : `${tree.batched ?? 0} properties-batched`})` : ""}${tree.truncated ? ' (TRUNCATED at max \u2014 for big windows scope it up front: window:"\u2026", depth:4\u20136, and filter {interactive:true} or {hasText:\u2026}; raise max only if needed)' : ""}; ${rows.length} match${rows.length > shown.length ? `, first ${shown.length} shown` : ""}. Coordinates are screenshot px; act with press {ref} / set_value {ref, text} / grab {ref}.
 ` + shown.map(({ el, i }) => elLine(el, i, g)).join("\n"))] };
       }
       case "grab": {
@@ -3245,6 +3286,7 @@ ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w >
           help: live.help || void 0,
           enabled: live.e,
           focused: live.f,
+          ...live.st ? { states: live.st } : {},
           children: live.n,
           center_px: centerPx(live, g),
           size_px: [Math.round(live.w / g.f), Math.round(live.h / g.f)]
@@ -3295,13 +3337,13 @@ ${secure(el) ? "" : el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidd
           let winHits = [];
           if (a.windows_too && q2 && backend.state) winHits = (await verbWindows(g).catch(() => ({ rows: [] }))).rows.filter((x) => `${x.title}
 ${x.app}`.toLowerCase().includes(q2));
-          const own = await scanOwner(g, tree.app, tree.window);
+          const own = await scanOwner(g, tree.app, tree.window, tree.wid);
           let lookId = own.owner?.ident;
           if (!lookId) {
             const fw = await frontWindowNow().catch(() => null);
-            if (fw && !("why" in fw) && fw.id && appMatches(fw.app, tree.app) && (!fw.title || !tree.window || fw.title === tree.window)) lookId = fw.id;
+            if (fw && !("why" in fw) && fw.id && appMatches(fw.app, tree.app) && (!fw.title || !tree.window || fw.title === tree.window) && (!tree.wid || fw.id.endsWith(`:${tree.wid}`))) lookId = fw.id;
           }
-          return { content: [text(JSON.stringify({ level: "elements", app: tree.app, window: tree.window, ...lookId ? { look_id: lookId } : {}, total: tree.els.length, ms: Date.now() - ts2, partial: !!tree.timed_out, rows: rows2, ...winHits.length ? { windows: winHits } : {}, owner: own.owner, ...own.why ? { owner_note: own.why } : {} }))] };
+          return { content: [text(JSON.stringify({ level: "elements", app: tree.app, window: tree.window, ...lookId ? { look_id: lookId } : {}, total: tree.els.length, ms: Date.now() - ts2, partial: !!tree.timed_out, rows: rows2, ...winHits.length ? { windows: winHits } : {}, ...tree.pick ? { note: tree.pick } : {}, owner: own.owner, ...own.why ? { owner_note: own.why } : {} }))] };
         }
         const ts = Date.now();
         const w = await verbWindows(g);
@@ -3346,6 +3388,7 @@ ${x.app}`.toLowerCase().includes(q2) : true) && (role ? "window".includes(role) 
           ...live.help ? { help: live.help } : {},
           enabled: live.e,
           focused: !!live.f,
+          ...live.st ? { states: live.st } : {},
           children: live.n,
           at: [cx, cy],
           size: [Math.round(live.w / g.f), Math.round(live.h / g.f)]
@@ -3417,11 +3460,12 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       case "triple_click": {
         const button = a.action === "right_click" ? "right" : a.action === "middle_click" ? "middle" : "left";
         const n = a.action === "double_click" ? 2 : a.action === "triple_click" ? 3 : 1;
+        const target = gated && !a.coordinate && a.ref ? refEl(a.ref) : null;
         const p = a.coordinate ? toScreen(a.coordinate, g) : a.ref ? toScreen(centerPx(refEl(a.ref), g), g) : await backend.cursor();
         await backend.click(p, button, n);
         await verifyAt(p, a.action);
         const front = a.report_front && backend.frontApp ? ` \u2014 frontmost app: ${await backend.frontApp().catch(() => "?")}` : "";
-        return after(`${a.action} at [${a.coordinate ?? "cursor"}]${front}`);
+        return after(target ? `${a.action} on ${target.r.replace(/^AX/, "")} ${JSON.stringify((target.t || target.d || "").slice(0, 80))} [${a.ref}]${front}` : `${a.action} at [${a.coordinate ?? "cursor"}]${front}`);
       }
       case "left_click_drag": {
         const e = toScreen(a.coordinate, g);
@@ -3436,6 +3480,10 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       }
       case "type": {
         if (typeof a.text !== "string" || !a.text) throw new Error("type needs text");
+        if (byElement(a)) {
+          if (a.press_enter === true || a.press_enter === "true") throw new Error('type with a ref puts the text into that element and cannot press Return (a key goes to the front window): send it without press_enter, then key "Return". Nothing was sent.');
+          return writeElement({ ...a, insert: true });
+        }
         let typed = a.text, enter = a.press_enter === true || a.press_enter === "true", trailing = false;
         if (!enter && backend.name.startsWith("macos") && /[\r\n]$/.test(typed) && typed.replace(/[\r\n]+$/, "")) {
           typed = typed.replace(/[\r\n]+$/, "");
@@ -3449,6 +3497,8 @@ ${hotkeyCatalog(platformOf(a))}`)] };
           try {
             await backend.key("Return");
           } catch (e) {
+            const code = gated ? unknownOutcome(String(e?.message ?? e)) : null;
+            if (code) throw new CoreRefusal(`${code}: ${CORE_UNKNOWN_OUTCOME} \u2014 typed ${typed.length} chars; whether the Return key was pressed is NOT known`, code);
             throw new Error(`typed ${typed.length} chars but the Return key was NOT sent (${String(e?.message ?? e).slice(0, 160)})`);
           }
           ret = trailing ? " + Return sent as its own key event (the trailing newline)" : " + Return sent as its own key event";
@@ -3483,7 +3533,18 @@ ${hotkeyCatalog(platformOf(a))}`)] };
         const half = { w: Math.round(240 * g.f), h: Math.round(30 * g.f) };
         const r = [Math.max(0, p.x - half.w), Math.max(0, p.y - half.h), Math.min(g.w, p.x + half.w), Math.min(g.h, p.y + half.h)];
         const zw = Math.min(960, (r[2] - r[0]) * 2), zh = Math.round(zw * (r[3] - r[1]) / (r[2] - r[0]));
-        const crop = await backend.capture(zw, zh, r);
+        let crop = null;
+        if (gated) {
+          let why = "";
+          if (!noPictures()) {
+            try {
+              crop = await backend.capture(zw, zh, r);
+            } catch (e) {
+              why = ` \u2014 done, but no zoom: ${String(e?.message ?? e).slice(0, 500)}`;
+            }
+          }
+          if (!crop) return { content: [text(`filled field at [${a.coordinate}] (${sel}${a.escape_first ? " + Escape" : ""}, ${a.text?.length ?? 0} chars${commit ? `, then ${commit}` : ", no commit key"})${noPictures() ? noPictureNote() : why}`)] };
+        } else crop = await backend.capture(zw, zh, r);
         const parts = [text(`filled field at [${a.coordinate}] (${sel}${a.escape_first ? " + Escape" : ""}, ${a.text?.length ?? 0} chars${a.type_via === "paste" ? " via paste" : a.char_delay_ms ? ` @${a.char_delay_ms} ms/char` : ""}${commit ? `, then ${commit}` : ", no commit key"}) \u2014 zoom of the field below (verify the value; NOT screen coordinates)`), img({ png: crop, width: zw, height: zh })];
         if (a.screenshot === true) {
           const s = await shot();
@@ -3505,22 +3566,8 @@ ${hotkeyCatalog(platformOf(a))}`)] };
         }
         return after(`pressed ${a.ref} (${el.r.replace(/^AX/, "")} ${JSON.stringify(el.t || el.d)}) via ${gated ? r.note : "AXPress"}`);
       }
-      case "set_value": {
-        if (!backend.axAct) throw new Error(AX_ONLY);
-        if (typeof a.text !== "string") throw new Error("set_value needs text");
-        if (!a.ref && a.label) a = { ...a, ref: await resolveRef(a) };
-        const el = refEl(a.ref);
-        const insert = a.insert === true;
-        if (insert && !gated) throw new Error("set_value insert:true (text at the caret, nothing cleared) is on the native core backend only: nothing was sent. Without it, set_value replaces the value and type writes at the caret.");
-        const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: insert ? "insert" : "set", value: a.text });
-        if (gated && r.note?.startsWith("read back failed")) return { content: [text(`${insert ? "inserted" : "set"} ${a.text.length} chars ${insert ? "into" : "on"} ${a.ref} \u2014 ${r.note}: scan and check before doing it again`)] };
-        if (insert) {
-          const back = r.v.includes(a.text) ? "read back: the value holds the inserted text" : r.vc ? `read back: ${cutNote(r)}, so the inserted text cannot be checked there` : `read back: the inserted text is NOT in the value (${r.v.length} chars): scan and check before inserting again`;
-          return { content: [text(`inserted ${a.text.length} chars into ${a.ref} at the caret, nothing cleared \u2014 ${back}`)] };
-        }
-        const okv = r.vc ? r.vc === [...a.text].length && a.text.startsWith(r.v) : r.v === a.text;
-        return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) \u2014 read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ""}` : `set ${a.ref}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) \u2014 the field may reformat or refuse direct set; use fill_field instead`)], ...okv ? {} : { isError: true } };
-      }
+      case "set_value":
+        return writeElement(a);
       case "hotkey": {
         const combo = hotkeyFor(a.name, platformOf(a));
         await backend.key(combo);
@@ -3552,7 +3599,7 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       case "run": {
         const src = a.macro ? readMacro(a.macro).script : a.script;
         if (typeof src !== "string" || !src.trim()) throw new Error("run needs script (desktop script lines) or macro (a saved macro name)");
-        const prog = compileProgram(src, { vars: { ...a.vars ?? {} }, readMacro: (n) => {
+        const prog = compileProgram(src, { core: gated, vars: { ...a.vars ?? {} }, readMacro: (n) => {
           try {
             return readMacro(n);
           } catch {
@@ -3600,6 +3647,8 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
             } catch (e) {
               const m = String(e?.message ?? e);
               audit({ action, via: "script", ms: Date.now() - t1, ok: false, ...coreFields(coreClient?.current()), err_class: errClass(m), error: auditError(m, e) });
+              const code = gated ? unknownOutcome(m) : null;
+              if (code && e && typeof e === "object") e.unknownOutcome = code;
               throw e;
             }
           },
@@ -3626,7 +3675,18 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
               const f = await io.front();
               return { text: `front: ${f.app || "-"}${f.window ? ` \u2014 ${f.window}` : ""}` };
             }
-            const r = mode === "region" ? await act({ action: "zoom", region, zoom_factor: 1, _in_script: true }) : await act({ action: "screenshot", _in_script: true });
+            const none = () => {
+              const n = noPictureNote().replace(/^ — /, "");
+              return n ? { text: n } : {};
+            };
+            if (noPictures()) return none();
+            let r;
+            try {
+              r = mode === "region" ? await act({ action: "zoom", region, zoom_factor: 1, _in_script: true }) : await act({ action: "screenshot", _in_script: true });
+            } catch (e) {
+              if (!noPictures()) throw e;
+              return none();
+            }
             const im = (r.content ?? []).find((c) => c.type === "image");
             const tx = (r.content ?? []).find((c) => c.type === "text");
             if (!im) return { text: tx?.text };
@@ -3643,7 +3703,7 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
         } finally {
           if (hb) clearInterval(hb);
         }
-        const lines = rep.steps.filter((r) => r.status !== "skipped").map((r) => `${r.label} ${r.display}${r.kind === "if" || /^(wait_|scan|shot|zoom)/.test(r.kind) ? ` [${r.kind}]` : ""} \u2014 ${r.ms} ms${r.status === "ok" ? "" : ` \u2014 ${r.status.toUpperCase()}`}${r.note && (r.kind === "if" || r.kind.startsWith("wait_") || r.status !== "ok") ? ` \u2014 ${r.note}` : ""}`);
+        const lines = rep.steps.filter((r) => r.status !== "skipped").map((r) => r.status === "unknown" ? `${String(r.note).split(":")[0]} \u2014 ${r.label} ${r.display} \u2014 ${r.ms} ms \u2014 UNKNOWN \u2014 read again before repeating; the script stopped here \u2014 ${r.note}` : `${r.label} ${r.display}${r.kind === "if" || /^(wait_|scan|shot|zoom)/.test(r.kind) ? ` [${r.kind}]` : ""} \u2014 ${r.ms} ms${r.status === "ok" ? "" : ` \u2014 ${r.status.toUpperCase()}`}${r.note && (r.kind === "if" || r.kind.startsWith("wait_") || r.status !== "ok") ? ` \u2014 ${r.note}` : ""}`);
         const jsonPart = (extra) => text(`run-result ${JSON.stringify({ ok: rep.ok, ms: rep.ms, steps: rep.steps.map((r) => ({ n: r.n, label: r.label, kind: r.kind, status: r.status, ms: r.ms })), ...extra })}`);
         const parts = [];
         const framePart = (f) => [text(f.label ?? "frame"), img({ png: f.png, width: f.width, height: f.height })];
@@ -3653,7 +3713,7 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
 state at that point: front "${f.front.app || "-"}${f.front.window ? ` \u2014 ${f.front.window}` : ""}"` : "";
           parts.push(text(`script STOPPED at ${humanLabel(f.step.label)} (${f.step.display}), step ${f.step.n}: ${f.message}${st}
 ${lines.join("\n")}`), ...rep.frames.flatMap(framePart));
-          try {
+          if (!noPictures()) try {
             const gg = geo ?? await geometry();
             const crop = f.at ? await act({ action: "zoom", region: [Math.max(0, f.at[0] - 200), Math.max(0, f.at[1] - 130), Math.min(gg.sw, f.at[0] + 200), Math.min(gg.sh, f.at[1] + 130)], zoom_factor: 1, _in_script: true }) : await act({ action: "shot", scale: 0.5, _in_script: true });
             const im = (crop.content ?? []).find((c) => c.type === "image");
@@ -3751,6 +3811,7 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
     const t0 = Date.now();
     const argNotes = [];
     const a = normalizeArgs(a0, argNotes);
+    if (typeof a?.window === "number" && !(gated && /^(scan|verb_scan)$/.test(a.action))) a.window = String(a.window);
     if (a._bind) a._pre = {};
     const bound = () => a._bind ? { state_id: a._bind.state_id, ...a._bind.state_id_given ? { state_id_given: a._bind.state_id_given } : {}, ref: a._bind.ref, ...typeof a._bind.acts === "number" ? { acts: a._bind.acts } : {}, preflight: summarizePreflight(a._pre), ...a._pre?.out ? { preflight_checks: a._pre.out } : {} } : {};
     const base = () => ({
@@ -3761,7 +3822,7 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
       ...coreFields(cap),
       ...bound(),
       chars: (a.action === "type" || a.action === "fill_field" || a.action === "set_value" || a.action === "guest_set_value") && typeof a.text === "string" ? a.text.length : a.action === "verb_refuse" && Number.isFinite(a.chars) ? a.chars : void 0,
-      via: a.action === "type" || a.action === "fill_field" ? a.type_via ?? (a.char_delay_ms ? `keys+${a.char_delay_ms}ms` : "keys") : void 0,
+      via: byElement(a) && a.action === "type" ? "element" : a.action === "type" || a.action === "fill_field" ? a.type_via ?? (a.char_delay_ms ? `keys+${a.char_delay_ms}ms` : "keys") : void 0,
       app: a.app,
       window: a.window,
       shot: a.screenshot ?? void 0,
@@ -4002,7 +4063,7 @@ var SHAPE = {
   region: z.union([z.array(z.number()), z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), z.object({ x1: z.number(), y1: z.number(), x2: z.number(), y2: z.number() })]).optional().describe("zoom / shot / run return region: [x1, y1, x2, y2] or {x, y, width, height} in screenshot pixels"),
   zoom_factor: z.number().min(1).max(4).optional(),
   app: z.string().optional().describe("launch: app to open (allow-listed); focus_window: the app (with title: the app whose window you want)"),
-  window: z.string().optional().describe("focus_window: app name, window id or title (with app: the window title)"),
+  window: z.union([z.string(), z.number().int().min(1)]).optional().describe("focus_window: app name, window id or title (with app: the window title); scan: a window title, or (native core backend) the number of one of several matching windows, as the scan listed them"),
   title: z.string().optional().describe("focus_window: a substring of the WINDOW title to raise, inside the app named by app (iTerm2 / Terminal keep every window in one process; the title picks the one)"),
   press_enter: z.boolean().optional().describe("type: press Return as its OWN key event after the text (a short pause between), and say so in the result. A trailing newline in text does the same on macOS"),
   save: z.union([z.boolean(), z.string()]).optional().describe("screenshot / zoom: write the PNG to disk and return its file name. true = <home>/screenshots/desktop-<time>.png; a string = a .png name under <home>/screenshots (or a folder in NEXUS_DESKTOP_SAVE_DIRS)"),
@@ -4058,7 +4119,7 @@ function registerDesktopTool(server, home, opts = {}) {
   registerServer(d.sharedStopFile, { version: VERSION, home, script: String(process.argv[1] ?? "") });
   const reg = server.tool("desktop", DESCRIPTION, SHAPE, async (args) => d.handle(args));
   try {
-    if (reg?.inputSchema?.passthrough) reg.inputSchema = reg.inputSchema.passthrough();
+    if (reg?.inputSchema) reg.inputSchema = z.object(SHAPE).passthrough();
   } catch {
   }
   process.stderr.write(`[nexus-browser] desktop tool ON (${mode}, ${d.backend.name}); stop file ${d.stopFile}; mode comes from NEXUS_DESKTOP (cortex desktop enable --real | --virtual)
@@ -4101,4 +4162,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-5Y67Q65T.js.map
+//# sourceMappingURL=chunk-J5GEVE55.js.map

@@ -13,7 +13,7 @@ export type InputRequest =
   | { id: string; kind: 'click'; target: Target; button: 'left' | 'right' | 'middle'; count: 1 | 2 | 3 }
   | { id: string; kind: 'key'; combo: string }
   | { id: string; kind: 'type'; text: string; via?: 'keys' | 'paste'; charDelayMs?: number; pressEnter?: boolean }
-  | { id: string; kind: 'set_value'; target: Target; text: string }
+  | { id: string; kind: 'set_value'; target: Target; text: string; insert?: boolean }
   | { id: string; kind: 'press'; target: Target }
   | { id: string; kind: 'scroll'; target?: Target; direction: 'up' | 'down' | 'left' | 'right'; amount: number }
   | { id: string; kind: 'drag'; from: Target; to: Target }
@@ -37,7 +37,7 @@ export function toRequest(id: string, a: Record<string, any>): InputRequest | Ap
         button: a.action === 'right_click' ? 'right' : a.action === 'middle_click' ? 'middle' : 'left', count: a.action === 'double_click' ? 2 : a.action === 'triple_click' ? 3 : 1 };
     case 'key': return { id, kind: 'key', combo: String(a.text ?? '') };
     case 'type': return { id, kind: 'type', text: String(a.text ?? ''), ...(a.type_via ? { via: a.type_via } : {}), ...(a.char_delay_ms != null ? { charDelayMs: Number(a.char_delay_ms) } : {}), ...(a.press_enter ? { pressEnter: true } : {}) };
-    case 'set_value': return { id, kind: 'set_value', target: tgt(), text: String(a.text ?? '') };
+    case 'set_value': return { id, kind: 'set_value', target: tgt(), text: String(a.text ?? ''), ...(a.insert === true ? { insert: true } : {}) };
     case 'press': return { id, kind: 'press', target: tgt() };
     case 'scroll': return { id, kind: 'scroll', ...(a.coordinate ? { target: point(a.coordinate) } : {}), direction: a.scroll_direction ?? 'down', amount: a.scroll_amount ?? 3 };
     case 'left_click_drag': return { id, kind: 'drag', from: point(a.start_coordinate) ?? { here: true }, to: point(a.coordinate) ?? { here: true } };
@@ -53,7 +53,7 @@ export function fromRequest(r: InputRequest | AppRequest): Record<string, any> {
     case 'click': return { action: r.count === 2 ? 'double_click' : r.count === 3 ? 'triple_click' : r.button === 'right' ? 'right_click' : r.button === 'middle' ? 'middle_click' : 'left_click', ...t(r.target) };
     case 'key': return { action: 'key', text: r.combo };
     case 'type': return { action: 'type', text: r.text, ...(r.via ? { type_via: r.via } : {}), ...(r.charDelayMs != null ? { char_delay_ms: r.charDelayMs } : {}), ...(r.pressEnter ? { press_enter: true } : {}) };
-    case 'set_value': return { action: 'set_value', text: r.text, ...t(r.target) };
+    case 'set_value': return { action: 'set_value', text: r.text, ...t(r.target), ...(r.insert ? { insert: true } : {}) };
     case 'press': return { action: 'press', ...t(r.target) };
     case 'scroll': return { action: 'scroll', scroll_direction: r.direction, scroll_amount: r.amount, ...t(r.target) };
     case 'drag': { const f = t(r.from) as any, to = t(r.to) as any; return { action: 'left_click_drag', start_coordinate: f.coordinate, coordinate: to.coordinate }; }

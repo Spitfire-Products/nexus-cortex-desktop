@@ -155,7 +155,7 @@ export const wheelNotches = (px: unknown) => Math.max(1, Math.min(30, Math.round
 const osName = (b: string) => (/^macos/i.test(b) ? 'macOS' : /^x11/i.test(b) ? 'Linux X11' : /^windows/i.test(b) ? 'Windows' : b);
 const isMac = (b: string) => /^macos/i.test(b);
 
-export type Row = { ref: string; role: string; sub?: string; name: string; value?: string; value_note?: string; app?: string; id?: string; cx: number; cy: number; w: number; h: number; disabled?: boolean; focused?: boolean; interactive?: boolean; /** 0.15: the window that owns this row (window-level scans) */ win?: OwnerWin };
+export type Row = { ref: string; role: string; sub?: string; name: string; value?: string; value_note?: string; app?: string; id?: string; cx: number; cy: number; w: number; h: number; disabled?: boolean; /** native core: the states the core sent */ states?: string[]; focused?: boolean; interactive?: boolean; /** 0.15: the window that owns this row (window-level scans) */ win?: OwnerWin };
 type ScanMemo = { level: 'elements' | 'windows'; app: string; window: string; rows: Row[]; at: number;
   /** 0.15: `s<counter>-<8 hex>`; the counter continues across processes (it is kept in the memo file) */ state_id?: string; seq?: number; /** mutating verbs since this scan: audit only, never a reason to refuse */ acts?: number;
   /** 0.15: the window that owns the rows of an element scan; null + ownerNote = it could not be identified */ owner?: OwnerWin | null; ownerNote?: string;
@@ -201,9 +201,10 @@ const MUTATING_VERBS = new Set(['click', 'type', 'paste', 'scroll', 'keypress', 
 
 export function fmtRow(r: Row, detail: 'quick' | 'standard' | 'full' = 'standard'): string {
   const name = r.name ? ` ${JSON.stringify(r.name)}` : ' -';
-  if (detail === 'quick') return `${r.ref} ${r.role}${name}`;
-  const base = `${r.ref} ${r.role}${r.sub && detail === 'full' ? `/${r.sub}` : ''}${name}${r.app ? ` ${r.app}` : ''} @${r.cx},${r.cy} ${r.w}x${r.h}`;
-  const extra = [r.value !== undefined ? `value=${JSON.stringify(r.value)}` : '', r.value_note ? `(${r.value_note})` : '', r.id && detail === 'full' ? `id=${r.id}` : '', r.disabled ? '(disabled)' : '', r.focused ? '(focused)' : ''].filter(Boolean).join(' ');
+  const states = r.states ? ` ${r.states.join(' ')}` : '';
+  if (detail === 'quick') return `${r.ref} ${r.role}${states}${name}`;
+  const base = `${r.ref} ${r.role}${r.sub && detail === 'full' ? `/${r.sub}` : ''}${states}${name}${r.app ? ` ${r.app}` : ''} @${r.cx},${r.cy} ${r.w}x${r.h}`;
+  const extra = [r.value !== undefined ? `value=${JSON.stringify(r.value)}` : '', r.value_note ? `(${r.value_note})` : '', r.id && detail === 'full' ? `id=${r.id}` : '', r.disabled && !r.states ? '(disabled)' : '', r.focused && !r.states?.includes('focused') ? '(focused)' : ''].filter(Boolean).join(' ');
   return extra ? `${base} ${extra}` : base;
 }
 /** Best row for a text: exact (case-insensitive) name first, then the shortest name that contains it; interactive rows win ties. */
@@ -481,7 +482,7 @@ export function createVerbs(host: VerbHost, opts: VerbsOptions = {}) {
     async snapshot(a) {
       const c = containerOf(a.root); const s = await doScan('snapshot', c); const cap = Math.max(1, Math.min(2000, Number.isFinite(a.maxNodes) ? Math.floor(a.maxNodes) : 400));
       const shown = s.rows.slice(0, cap);
-      return ok([`snapshot ${s.app || '?'} — ${JSON.stringify(s.window)} — ${s.rows.length} rows${s.level === 'windows' ? ' (windows: no element tree yet)' : ''} — state ${s.state_id}`, ...shown.map(r => fmtRow(r, 'quick')), ...(s.rows.length > cap ? [`+${s.rows.length - cap} more (raise maxNodes)`] : [])].join('\n'));
+      return ok([`snapshot ${s.app || '?'} — ${JSON.stringify(s.window)} — ${s.rows.length} rows${s.level === 'windows' ? ' (windows: no element tree yet)' : ''} — state ${s.state_id}`, ...shown.map(r => fmtRow(r, 'quick')), ...(s.rows.length > cap ? [`+${s.rows.length - cap} more (raise maxNodes)`] : []), ...(s.note ? [`note: ${s.note}`] : [])].join('\n'));
     },
     async get_content(a) {
       const max = Math.max(100, Math.min(200_000, Number.isFinite(a.maxLength) ? Math.floor(a.maxLength) : 50_000));

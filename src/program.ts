@@ -20,7 +20,7 @@ export type Step =
 export const humanLabel = (l: string) => { const m = /^(?:(.+):)?L(\d+)$/.exec(l); return m ? `${m[1] ? `macro ${m[1]} ` : ''}line ${m[2]}` : l; };
 export type CompileError = { line: number; label: string; message: string };
 export interface Program { steps: Step[]; ret: { mode: ReturnMode; region?: Region4 } | null; errors: CompileError[]; stepCount: number }
-export interface CompileOpts { vars?: Record<string, string>; readMacro?: (name: string) => { script: string; vars?: Record<string, string> } | null }
+export interface CompileOpts { core?: boolean; vars?: Record<string, string>; readMacro?: (name: string) => { script: string; vars?: Record<string, string> } | null }
 
 const quiet = (st: ScriptStep & { kind: 'action' }): string => {
   const a = st.action as any; const verb = st.src.split(/\s+/)[0];
@@ -38,7 +38,7 @@ export function compileProgram(src: string, o: CompileOpts = {}): Program {
       const ln = i + 1, label = macro ? `${macro}:L${ln}` : `L${ln}`;
       const fail = (message: string) => { errors.push({ line: ln, label, message }); target.push({ ...mk(ln, label, lines[i].trim().slice(0, 60)), kind: 'error', message }); };
       let st: ScriptStep | null;
-      try { st = parseLine(substitute(lines[i], vars, ln), ln); } catch (e: any) { fail(String(e?.message ?? e).replace(/^line \d+: /, '')); continue; }
+      try { st = parseLine(substitute(lines[i], vars, ln), ln, { core: o.core }); } catch (e: any) { fail(String(e?.message ?? e).replace(/^line \d+: /, '')); continue; }
       if (!st) continue;
       switch (st.kind) {
         case 'set': vars[st.name] = st.value; continue;
@@ -87,7 +87,7 @@ export interface ProgramIO {
   sleep(ms: number): Promise<void>;
   now(): number;
 }
-export type StepStatus = 'ok' | 'failed' | 'skipped' | 'timeout';
+export type StepStatus = 'ok' | 'failed' | 'skipped' | 'timeout' | 'unknown';   // unknown: the host marked the error `unknownOutcome` (it may have happened)
 export interface StepResult { n: number; line: number; label: string; display: string; kind: string; status: StepStatus; ms: number; note?: string }
 export interface RunReport {
   ok: boolean; steps: StepResult[]; frames: Frame[]; texts: string[]; ms: number;
@@ -188,14 +188,14 @@ export async function runProgram(p: Program, io: ProgramIO, opts: RunOpts = {}):
         }
         res.ms = io.now() - ts;
       } catch (e: any) {
-        res.ms = io.now() - ts; res.status = e instanceof StepFailure ? e.status : 'failed'; res.note = String(e?.message ?? e).slice(0, 300);
+        res.ms = io.now() - ts; res.status = e instanceof StepFailure ? e.status : e?.unknownOutcome ? 'unknown' : 'failed'; res.note = String(e?.message ?? e).slice(0, 300);
         (res as any).__s = s; throw e;
       }
     }
   };
   try { await runBlock(p.steps); rep.ok = true; }
   catch (e: any) {
-    const failed = [...rep.steps].reverse().find(r => r.status === 'failed' || r.status === 'timeout');
+    const failed = [...rep.steps].reverse().find(r => r.status === 'failed' || r.status === 'timeout' || r.status === 'unknown');
     if (failed) { const s = (failed as any).__s as Step | undefined; delete (failed as any).__s;
       let front: FrontInfo | undefined; try { front = await io.front(); } catch { /* unknown */ }
       rep.failure = { step: failed, message: String(e?.message ?? e), ...(front ? { front } : {}), ...(s && pointOf(s) ? { at: pointOf(s)! } : {}) }; }

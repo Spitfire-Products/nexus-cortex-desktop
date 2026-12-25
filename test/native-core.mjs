@@ -9,7 +9,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { createDesktop, CAPABILITIES } from '../dist/desktop.js';
+import { createDesktop, registerDesktopTool, CAPABILITIES } from '../dist/desktop.js';
 import { parseWindowRows } from '../dist/guards.js';
 import { createVerbs } from '../dist/verbs.js';
 import { nativeCoreBackend, nativeCoreLever, resolveNativeCoreConfig } from '../dist/native-core.js';
@@ -826,6 +826,486 @@ await check('an error of the JavaScript engine that quotes the text: the audit l
   assert.ok(rows(home).filter(x => x.error === 'internal error (SyntaxError)').length >= 2, log(home));
   await d.close();
 });
+// ── 0.16.2 (the first run on a Mac) ──
+const err = (code, message, data) => ({ error: { code, message, ...(data ? { data } : {}) } });
+const rosterOf = (windows, front = windows[0].id) => ({ result: { intent: 'i', result: { displays: ROSTER.displays, front, count: windows.length, windows } } });
+const treeOf = (rows) => ({ result: { intent: 'i', result: { ...TREE, rows } } });
+/** another application is in front of the window that was scanned */
+const mailerInFront = (r) => (r.op === 'roster' ? rosterOf(ROSTER.windows, 'x11:6291458') : undefined);
+const sent = (verb) => core.ops().filter(r => r.args.verb === verb).map(r => r.args.args);
+
+await check('1: with another application in front, an element action goes to the core without allow_front_change; synthetic input is still refused', async () => {
+  core.twist = mailerInFront;
+  const { d, home } = eltool();
+  await d.handle({ action: 'scan', app: 'Editor' });
+  const set = await d.handle({ action: 'set_value', ref: 'e2', text: 'one', screenshot: false });
+  assert.ok(!set.isError, text(set));
+  const typed = await d.handle({ action: 'type', ref: 'e2', text: 'two', screenshot: false });
+  assert.ok(!typed.isError, text(typed));
+  assert.match(text(typed), /^inserted 3 chars into e2 at the caret, nothing cleared/);
+  assert.ok(!(await d.handle({ action: 'press', ref: 'e1', screenshot: false })).isError);
+  assert.deepEqual(sent('type').map(a => [a.ref, a.text, a.clear]), [['e2', 'one', true], ['e2', 'two', false]]);
+  assert.equal(rows(home).find(x => x.action === 'type').via, 'element');
+  const run = await d.handle({ action: 'run', script: 'set_value e2 -- three\ninsert e2 -- four\npress e1', screenshot: false });
+  assert.ok(!run.isError, text(run));
+  const n = sent('type').length + sent('keypress').length;
+  for (const a of [{ action: 'type', text: 'x' }, { action: 'key', text: 'Return' }, { action: 'set_value', label: 'Subject', text: 'x' },
+    { action: 'set_value', ref: 'e2', text: 'x', expect_front: 'Editor' }, { action: 'type', ref: 'e2', text: 'x', app: 'Editor' }]) {
+    const r = await d.handle({ ...a, screenshot: false });
+    assert.equal(r.isError, true, JSON.stringify(a));
+    assert.match(text(r), /refused: /, JSON.stringify(a));
+  }
+  const enter = await d.handle({ action: 'type', ref: 'e2', text: 'x', press_enter: true, screenshot: false });
+  assert.match(text(enter), /cannot press Return .* Nothing was sent\./);
+  assert.equal(sent('type').length + sent('keypress').length, n);
+  await d.close();
+});
+await check('1: a backend that is not the core keeps the guard for set_value and type with a ref', async () => {
+  const other = tool({ name: 'other', size: async () => ({ w: 100, h: 100 }), windows: async () => '', cursor: async () => ({ x: 5, y: 5 }), state: async () => ({ app: 'Mailer', window: 'Inbox', windows: [], apps: [], focus: null }),
+    type: async () => { throw new Error('must not be called'); }, axScan: async () => ({ app: 'Editor', window: 'W', els: [{ p: [0], r: 'AXTextField', t: 'f', d: '', v: '', x: 1, y: 1, w: 5, h: 5, e: true }] }), axAct: async () => { throw new Error('must not be called'); } });
+  await other.d.handle({ action: 'scan' });
+  for (const action of ['set_value', 'type']) assert.match(text(await other.d.handle({ action, ref: 'e1', text: 'q', screenshot: false })), /refused: /, action);
+  await other.d.close();
+});
+
+const noShots = (code, message) => (r) => (r.args?.verb === 'screenshot' ? err(code, message) : undefined);
+const NOTE = (code) => `this core takes no screenshots (${code}): results carry no picture; scan to see the state`;
+const asked = () => core.verbs().filter(v => v === 'screenshot').length;
+await check('2: after no_platform or scope the after-act screenshot is asked for once, said once; the screenshot action still asks and returns the core\'s words', async () => {
+  for (const [code, message] of [['no_platform', 'capture is not built here'], ['scope', 'the token has no scope for screenshot']]) {
+    core.twist = noShots(code, message);
+    const { d } = tool();
+    const before = asked();
+    const first = await d.handle({ action: 'left_click', coordinate: [200, 200] });
+    assert.ok(!first.isError, text(first));
+    assert.ok(text(first).includes(NOTE(code)) && text(first).includes(message), text(first));
+    for (const a of [{ action: 'left_click', coordinate: [210, 200] }, { action: 'scroll', coordinate: [210, 200] }, { action: 'mouse_move', coordinate: [220, 200], settle_until_change: true, settle_ms: 100 }]) {
+      const r = await d.handle(a);
+      assert.ok(!r.isError, text(r));
+      assert.doesNotMatch(text(r), /screenshot|picture/, text(r));
+    }
+    assert.equal(asked() - before, 1, `${code}: ${asked() - before} screenshots asked for`);
+    for (let i = 1; i <= 2; i++) {
+      const s = await d.handle({ action: 'screenshot' });
+      assert.equal(s.isError, true);
+      assert.equal(text(s), `desktop screenshot failed: the desktop core refused screenshot (${code}): ${message}${code === 'scope' ? ' (the scopes of a token are chosen when it is made)' : ''}`);
+      assert.equal(asked() - before, 1 + i);
+    }
+    // a new connection: asked for once more, and said once more
+    core.closeAll();
+    assert.ok(text(await d.handle({ action: 'left_click', coordinate: [230, 200] })).includes(NOTE(code)));
+    assert.doesNotMatch(text(await d.handle({ action: 'left_click', coordinate: [240, 200] })), /screenshot/);
+    assert.equal(asked() - before, 4);
+    await d.close();
+  }
+});
+await check('2: a run and a fill say it once and ask no more; a refusal that does not mean "no pictures" is reported each time, as before', async () => {
+  core.twist = noShots('no_platform', 'capture is not built here');
+  const { d } = tool();
+  const run = await d.handle({ action: 'run', script: 'click 5,5' });
+  assert.ok(!run.isError, text(run));
+  assert.ok(text(run).includes(NOTE('no_platform')), text(run));
+  const again = await d.handle({ action: 'run', script: 'click 6,5' });
+  assert.ok(!again.isError && !/screenshot|picture|failed/.test(text(again).split('run-result')[0]), text(again));
+  const fill = await d.handle({ action: 'fill_field', coordinate: [200, 200], text: 'abc', expect_front: 'Editor' });
+  assert.ok(!fill.isError, text(fill));
+  assert.match(text(fill), /^filled field at \[200,200\]/);
+  assert.equal(asked(), 1);
+  await d.close();
+  core.twist = noShots('platform_error', 'the display did not answer');
+  const other = tool();
+  for (const x of [1, 2]) assert.match(text(await other.d.handle({ action: 'left_click', coordinate: [x * 20, 200] })), /done, but no screenshot: the desktop core refused screenshot \(platform_error\)/);
+  await other.d.close();
+});
+
+const PANELS = [win(31, 'Panel', 'Test panel', [40, 40], [600, 400]), win(33, 'Panel', '', [100, 120], [300, 120]), win(32, 'Panel', 'Test panel', [700, 40], [600, 400]), win(34, 'Other', 'Test panel', [0, 0], [200, 200])];
+const trees = () => core.ops().filter(r => r.op === 'tree').map(r => r.args.container);
+await check('3: two windows that both match are listed and none is scanned; window: <number> reads that one, also after the order changed', async () => {
+  let order = PANELS;
+  core.twist = (r) => (r.op === 'roster' ? rosterOf(order) : undefined);
+  const { d, home } = eltool();
+  const all = await d.handle({ action: 'scan', app: 'panel' });
+  assert.equal(all.isError, true);
+  assert.equal(text(all), 'desktop scan failed: 3 windows match: #1 "Test panel" 600x400 at 40,40, #2 (untitled) 300x120 at 100,120, #3 "Test panel" 600x400 at 700,40 (pass window: 1 to 3). Nothing was scanned: keep the same app and pass window: <number>');
+  const two = await d.handle({ action: 'scan', app: 'Panel', window: 'test panel' });
+  assert.match(text(two), /2 windows match: #1 "Test panel" 600x400 at 40,40, #2 "Test panel" 600x400 at 700,40 \(pass window: 1 or 2\)\. Nothing was scanned: keep the same app and pass window: <number>$/);
+  assert.deepEqual(trees(), []);
+  assert.equal(rows(home).at(-1).error, 'ambiguous_window');
+  order = [PANELS[2], PANELS[3], PANELS[0], PANELS[1]];   // another window was raised since
+  const picked = await d.handle({ action: 'scan', app: 'Panel', window: 2 });
+  assert.ok(!picked.isError, text(picked));
+  assert.match(text(picked), /^accessibility scan — Editor \/ "Notes\\tdraft" — read window #2 of 2 listed: "Test panel" 600x400 at 700,40 — /);
+  assert.match(text(await d.handle({ action: 'scan', window: 1 })), /no window list is held for this request.*Nothing was scanned\./);
+  assert.match(text(await d.handle({ action: 'scan', app: 'Panel', window: '2' })), /read window #2 of 2 listed/);
+  assert.deepEqual(trees(), ['x11:32', 'x11:32']);
+  assert.match(JSON.parse(text(await d.handle({ action: 'verb_scan', app: 'Panel', window: 1 }))).note, /^window #1 of 2 listed/);
+  const beyond = await d.handle({ action: 'scan', app: 'Panel', window: 9 });
+  assert.match(text(beyond), /there is no window 9 in that list; the windows now: 2 windows match: .*Nothing was scanned: keep the same app and pass window: <number>$/);
+  assert.match(text(await d.handle({ action: 'scan', app: 'Panel' })), /3 windows match: #1 .*#3 \(untitled\)/);
+  assert.equal(trees().length, 3);
+  // the sheet, #3 of that list, closed since: its number is refused with the list as it is now; the others keep their numbers
+  order = [PANELS[0], PANELS[2], PANELS[3]];
+  assert.match(text(await d.handle({ action: 'scan', app: 'Panel', window: 3 })), /the listed window #3 has changed: it is gone \(it was \(untitled\) 300x120 at 100,120\); the windows now: 2 windows match: .*pass window: 1 or 2/);
+  assert.equal(trees().length, 3);
+  // one match: no list and no note
+  const one = await d.handle({ action: 'scan', app: 'Other' });
+  assert.ok(!one.isError && !/read window/.test(text(one)), text(one));
+  await d.close();
+});
+await check('3: the untitled sheet is reached by its number; a number with nothing to pick from is refused; a title with digits stays a title', async () => {
+  let order = [win(33, 'Panel', '', [100, 120], [300, 120]), win(31, 'Panel', 'Report 1', [40, 40], [600, 400])];
+  core.twist = (r) => (r.op === 'roster' ? rosterOf(order) : undefined);
+  const { d } = eltool();
+  assert.match(text(await d.handle({ action: 'scan', window: 1 })), /scan with app \(or a window title\) first/);
+  const titled = await d.handle({ action: 'scan', app: 'Panel', window: '1' });   // no list yet: a title holds the digit
+  assert.ok(!titled.isError && !/read window/.test(text(titled)), text(titled));
+  assert.match(text(await d.handle({ action: 'scan', app: 'Panel' })), /2 windows match: #1 \(untitled\)/);
+  assert.match(text(await d.handle({ action: 'scan', app: 'Panel', window: '1' })), /read window #1 of 2 listed: \(untitled\) 300x120 at 100,120/);   // a list is held: the digit is its number
+  assert.deepEqual(trees(), ['x11:31', 'x11:33']);
+  await d.close();
+});
+await check('3: on another backend a number for window is the string it would have been', async () => {
+  const seen = [];
+  const other = tool({ name: 'other', size: async () => ({ w: 100, h: 100 }), windows: async () => '', cursor: async () => ({ x: 5, y: 5 }), axScan: async (q) => { seen.push(q.window); return { app: 'A', window: 'W', els: [] }; }, axAct: async () => { throw new Error('unused'); } });
+  await other.d.handle({ action: 'scan', window: 2 });
+  assert.deepEqual(seen, ['2']);
+  await other.d.close();
+});
+
+/** the longest piece of `t` (any case) that `hay` holds, from 3 characters */
+const longest = (hay, t) => { const h = hay.toLowerCase(), x = t.toLowerCase(); for (let n = x.length; n >= 3; n--) for (let i = 0; i + n <= x.length; i++) if (h.includes(x.slice(i, i + n))) return n; return 0; };
+const P6 = 'Pw9!xQ', P11 = 'Sup3r$ecr3t', P40 = 'CorrectHorse-Battery-Staple-9931-tail-zz';   // invented
+await check('4: a cut echo of 6 characters or more from the start or the end is replaced, in any case; under 6 and short middle pieces stay', async () => {
+  for (const t of [P6, P11, P40]) {
+    for (let n = 1; n < t.length; n++) {
+      for (const piece of [t.slice(0, n), t.slice(-n)]) {
+        for (const echo of [piece, piece.toUpperCase(), piece.toLowerCase()]) {
+          const out = scrubText(`no "${echo}" here`, [t]);
+          if (n >= 6) assert.equal(out, 'no "<text>" here', `${t.length}/${n} ${echo}`);
+          else assert.equal(out, `no "${echo}" here`, `${t.length}/${n} ${echo}`);
+        }
+      }
+    }
+  }
+  const middle = P40.slice(10, 21);
+  assert.equal(scrubText(`no ${middle} here`, [P40]), `no ${middle} here`);
+  assert.equal(scrubText(`no ${P40.slice(10, 22).toUpperCase()} here`, [P40]), 'no <text> here');
+  assert.equal(scrubText('gap      here', ['      secret']), 'gap      here');   // blanks alone are not a piece
+  const { d, home } = eltool();
+  for (const code of ['bad_args', 'zzz_new']) {
+    core.twist = (r) => (r.op === 'act' && r.args.verb === 'type' ? err(code, `could not put "${r.args.args.text.slice(0, 10).toUpperCase()}" into the field`) : undefined);
+    const r = await d.handle({ action: 'type', text: P11, ...step1, allow_front_change: true });
+    assert.ok(longest(text(r).split(':').slice(2).join(':'), P11) === 0 && longest(log(home), P11) < 6, text(r));
+  }
+  await d.close();
+});
+
+await check('5: the approval id is cleaned like the message; a code that is not a code is unknown (a token sent as the code)', async () => {
+  const typed = 'quartz lamp 3141';
+  const { d, home } = tool();
+  core.twist = (r) => (r.op === 'act' && r.args.verb === 'type' ? err('needs_approval', 'not done', { approval: `id-${r.token}-${r.args.args.text}` }) : undefined);
+  const a = await d.handle(longCall('type', typed));
+  assert.ok(text(a).includes('(approval id-<token>-<text>:'), text(a));
+  for (const [code, t] of [[() => TOKEN, typed], [(x) => x.text, 'hunter2word']]) {
+    core.twist = (r) => (r.op === 'act' && r.args.verb === 'type' ? err(code(r.args.args), 'no', undefined) : undefined);
+    const r = await d.handle(longCall('type', t));
+    assert.ok(text(r).startsWith('unknown: '), text(r));
+    assert.ok(!text(r).includes('bbbbbbbbbb') && !text(r).includes(t), text(r));
+    assert.equal(rows(home).at(-1).code, 'unknown');
+  }
+  assert.ok(!log(home).includes('bbbbbbbbbb') && !log(home).includes('hunter2word') && !log(home).includes(typed));
+  core.twist = (r) => (r.op === 'hello' ? err('bad_request', `this core speaks protocol version 3 ${'z'.repeat(9000)}`) : undefined);
+  const long = await fails(core.backend().size());
+  assert.ok(long.message.length < 4400 && /\(cut at 4,000 of 9,0\d\d characters\)/.test(long.message), long.message.slice(-200));
+  await d.close();
+});
+await check('5: a refusal of 5 MB comes back in under a second, cut and said to be cut', async () => {
+  const lorem = 'lorem ipsum '.repeat(440_000);
+  const typed = `\n${'x'.repeat(4999)}`;
+  for (const [say, t] of [[() => lorem, 'some words here'], [(x) => `${x}${lorem}`, 'some words here'], [(x) => x.repeat(1000), typed]]) {
+    core.twist = (r) => (r.op === 'act' && r.args.verb === 'type' ? err('bad_args', say(r.args.args.text)) : undefined);
+    const { d, home } = tool();
+    const t0 = Date.now(), r = await d.handle(longCall('type', t));
+    const ms = Date.now() - t0;
+    assert.ok(ms < 1000, `${ms} ms`);
+    assert.ok(text(r).startsWith(`bad_args: ${CORE_REASONS.bad_args}`), text(r).slice(0, 200));
+    assert.match(text(r), /\.\.\. \(cut at 4,000 of [\d,]+ characters\)/);
+    assert.ok(text(r).length < 4500, `${text(r).length}`);
+    assert.equal(leak(text(r), t), null);
+    assert.equal(leak(log(home), t), null);
+    await d.close();
+  }
+  // a cut through an echo or a token leaves no part of it
+  for (let at = 3900; at <= 4010; at += 3) {
+    const e = refusalOf('type', { code: 'bad_args', message: `${'.'.repeat(at)}${P11} and ${TOKEN}${'.'.repeat(500)}` }, (w) => scrubText(w.split(TOKEN).join('<token>'), [P11]));
+    assert.ok(longest(e.message.split('refused type')[1], P11) === 0 && !e.message.includes('ncg1.') && !e.message.includes('bbbbbbbb'), `at ${at}: ${e.message.slice(-120)}`);
+  }
+});
+await check('5: a null row, rows that are no list, a place that is no pair, a null window: the worded no_result, never a JavaScript error', async () => {
+  const JS = /TypeError|Cannot read|is not a function|not iterable|undefined/;
+  const bad = [
+    ['tree', { rows: [TREE.rows[0], null] }], ['tree', { rows: 'nope' }], ['tree', { rows: null }], ['tree', { rows: { length: 1 } }], ['tree', { rows: [{ ...TREE.rows[0], at: 5 }] }],
+    ['tree', { rows: [{ ...TREE.rows[0], name: { toString: 1, valueOf: 1 } }] }],
+  ];
+  const { d } = eltool();
+  for (const [, part] of bad) {
+    core.twist = (r) => (r.op === 'tree' ? { result: { intent: 'i', result: { ...TREE, ...part } } } : undefined);
+    const r = await d.handle({ action: 'scan' });
+    assert.match(text(r), /^no_result: the core's answer could not be read \(the element scan\)/, `${JSON.stringify(part)}: ${text(r)}`);
+    assert.doesNotMatch(text(r), JS);
+  }
+  for (const part of [{ windows: null }, { windows: [null] }, { windows: 'no' }, { displays: null }, { windows: [{ ...ROSTER.windows[0], at: null }] }]) {
+    core.twist = (r) => (r.op === 'roster' ? { result: { intent: 'i', result: { ...ROSTER, ...part } } } : undefined);
+    for (const a of [{ action: 'windows' }, { action: 'scan', app: 'Editor' }, { action: 'left_click', coordinate: [5, 50] }]) {
+      const fresh = eltool();
+      const r = await fresh.d.handle(a);
+      assert.equal(r.isError, true, `${JSON.stringify(part)} ${a.action}: ${text(r)}`);
+      assert.match(text(r), /no_result: the core's answer could not be read \(the window list\)/);
+      assert.doesNotMatch(text(r), JS);
+      await fresh.d.close();
+    }
+  }
+  core.twist = () => undefined;
+  await d.handle({ action: 'scan' });
+  core.twist = (r) => (r.args?.verb === 'grab' ? { result: { intent: 'i', result: { ...TREE.rows[1], size: 'big' } } } : undefined);
+  assert.match(text(await d.handle({ action: 'grab', ref: 'e2' })), /^no_result: the core's answer could not be read \(the element\)/);
+  await d.close();
+});
+
+await check('6: a click by ref names the element; a run script can click by ref and insert, on this backend only', async () => {
+  const { d } = eltool();
+  await d.handle({ action: 'scan' });
+  assert.match(text(await d.handle({ action: 'left_click', ref: 'e1', screenshot: false })), /^left_click on Button "Save" \[e1\]/);
+  assert.match(text(await d.handle({ action: 'double_click', ref: 'e2', screenshot: false })), /^double_click on TextField "Subject" \[e2\]/);
+  assert.match(text(await d.handle({ action: 'left_click', coordinate: [5, 50], screenshot: false })), /^left_click at \[5,50\]/);
+  const n = sent('click').length;
+  const run = await d.handle({ action: 'run', script: 'click e1\ninsert e2 -- more words', screenshot: false });
+  assert.ok(!run.isError, text(run));
+  assert.match(text(run), /L2 insert \(10 chars\)/);
+  assert.ok(!text(run).includes('more words'));
+  assert.deepEqual(sent('click')[n], { x: 160, y: 122, button: 'left', clickCount: 1 });
+  assert.deepEqual(sent('type').at(-1), { ref: 'e2', state_id: 's1-0badcafe', text: 'more words', clear: false });
+  assert.match(text(await d.handle({ action: 'run', script: 'click e1\ninsert TextField "Subject" -- z', validate: true })), /^VALID/);
+  await d.close();
+  const other = tool({ name: 'other', size: async () => ({ w: 100, h: 100 }), windows: async () => '', cursor: async () => ({ x: 5, y: 5 }), click: async () => { throw new Error('must not be called'); } });
+  const r = await other.d.handle({ action: 'run', script: 'click e1\ninsert e2 -- z', screenshot: false });
+  assert.match(text(r), /script NOT RUN/);
+  assert.match(text(r), /unknown command "insert"/);
+  assert.match(text(await other.d.handle({ action: 'run', script: 'click e1', validate: true })), /^INVALID/);
+  await other.d.close();
+});
+
+await check('7: inside run an unknown outcome is UNKNOWN, not FAILED; its line starts with the reason code and the script stops there', async () => {
+  const cases = [
+    ['no_result', (r) => ({ raw: () => [JSON.stringify({ v: 1, id: r.id, ok: true }) + '\n'] })],
+    ['uncertain', () => err('uncertain', 'an earlier call is open')],
+    ['platform_error', () => err('platform_error', 'lost; the outcome is unknown', { kind: 'uncertain' })],
+    ['uncertain', () => 'silent'],
+  ];
+  for (const [code, how] of cases) {
+    const { d } = tool(core.backend({ timeoutMs: 300 }));
+    core.twist = (r) => (r.op === 'act' && r.args.verb === 'type' ? how(r) : undefined);
+    const n = sent('click').length;
+    const r = await d.handle({ action: 'run', script: 'click 5,50\ntype abc\nclick 6,50', expect_front: 'Editor', screenshot: false });
+    assert.equal(r.isError, true);
+    const line = text(r).split('\n').find(l => l.includes('L2 type (3 chars)') && l.includes(' ms '));
+    assert.ok(line?.startsWith(`${code} — L2 `) && line.includes('UNKNOWN') && line.includes('read again before repeating'), `${code}: ${text(r)}`);
+    assert.doesNotMatch(text(r), /FAILED/);
+    assert.equal(sent('click').length, n + 1, `${code}: the step after it ran`);
+    assert.ok(text(r).includes('"status":"unknown"'), text(r));
+    await d.close();
+  }
+  const { d } = tool();
+  core.twist = (r) => (r.op === 'act' && r.args.verb === 'type' ? err('stale', 'gone') : undefined);
+  const r = await d.handle({ action: 'run', script: 'type abc', expect_front: 'Editor', screenshot: false });
+  assert.match(text(r), /L1 type \(3 chars\) — \d+ ms — FAILED — stale: /);
+  // the Return after the text: unknown is not "NOT sent"
+  core.twist = (x) => (x.op === 'act' && x.args.verb === 'keypress' ? { raw: () => [JSON.stringify({ v: 1, id: x.id, ok: true }) + '\n'] } : undefined);
+  const e = await d.handle({ action: 'run', script: 'type enter -- abc', expect_front: 'Editor', screenshot: false });
+  assert.match(text(e), /\nno_result — L1 .*UNKNOWN/);
+  assert.doesNotMatch(text(e), /NOT sent/);
+  await d.close();
+});
+
+// the real core's shape is an object of true / false / null; a list of words is read too
+const flags = (o) => ({ enabled: true, checked: null, selected: null, expanded: null, ...o });
+const STATES = [
+  { ...TREE.rows[0], states: flags({ enabled: false }) },
+  { ...TREE.rows[1], states: ['Focused', 'expanded', 'not a word!', 7] },
+  { ref: 'e4', id: 'el:0.3', role: 'Row', name: 'First', value: null, at: [160, 300], size: [80, 20], states: flags({ selected: true }) },
+  { ref: 'e5', id: 'el:0.4', role: 'CheckBox', name: 'Keep', value: '0', at: [160, 330], size: [20, 20], states: flags({ checked: false, selected: false, expanded: false }) },
+  { ref: 'e6', id: 'el:0.5', role: 'Button', name: 'Plain', value: null, at: [160, 360], size: [80, 20], states: flags({ selected: false }) },
+];
+await check('8: the states of a row are shown after the role; a disabled element is refused before anything is sent', async () => {
+  core.twist = (r) => (r.op === 'tree' ? treeOf(STATES) : undefined);
+  const { d, home } = eltool();
+  const scan = text(await d.handle({ action: 'scan' }));
+  assert.match(scan, /\ne1\tButton disabled\t"Save"\t@\[\d+,\d+\] \d+×\d+\n/);
+  assert.match(scan, /\ne2\tTextField focused expanded\t"Subject".*value="hello"\n/);
+  assert.match(scan, /\ne4\tRow selected\t"First"/);
+  assert.match(scan, /\ne5\tCheckBox unchecked collapsed\t"Keep"/);
+  assert.match(scan, /\ne6\tButton\t"Plain"/);
+  assert.doesNotMatch(scan, /\(disabled\)|\(focused\)|not a word/);
+  const n = core.ops().filter(r => r.op === 'act').length;
+  for (const a of [{ action: 'press', ref: 'e1' }, { action: 'set_value', ref: 'e1', text: 'q' }, { action: 'type', ref: 'e1', text: 'q' }]) {
+    const r = await d.handle({ ...a, screenshot: false });
+    assert.equal(r.isError, true, a.action);
+    assert.equal(text(r), 'disabled: the element is disabled; scan again or choose another');
+    assert.equal(rows(home).at(-1).code, 'disabled');
+  }
+  assert.equal(core.ops().filter(r => r.op === 'act').length, n);
+  const g = JSON.parse(text(await d.handle({ action: 'grab', ref: 'e1' })));   // the read of one element carries no states: the scan's stand
+  assert.deepEqual([g.enabled, g.states], [false, ['disabled']]);
+  const vs = JSON.parse(text(await d.handle({ action: 'verb_scan' }))).rows;
+  assert.deepEqual(vs.map(x => [x.disabled ?? false, x.states]), [[true, ['disabled']], [false, ['focused', 'expanded']], [false, ['selected']], [false, ['unchecked', 'collapsed']], [false, undefined]]);
+  const verbs = createVerbs(d);
+  assert.match(text(await verbs.call('scan', {})), /\ne1 Button disabled "Save" @\d+,\d+ \d+x\d+\n/);
+  assert.match(text(await verbs.call('snapshot', {})), /\ne4 Row selected "First"/);
+  await d.close();
+});
+await check('8: a core that sends no states: every element is enabled and the lines are those of 0.16.1', async () => {
+  const { d } = eltool();
+  const scan = text(await d.handle({ action: 'scan' }));
+  assert.match(scan, /\ne1\tButton\t"Save"\t@\[\d+,\d+\] \d+×\d+\ne2\tTextField\t"Subject"\t@\[\d+,\d+\] \d+×\d+\tvalue="hello"\t\(focused\)\ne3\t/);
+  assert.ok(!(await d.handle({ action: 'press', ref: 'e1', screenshot: false })).isError);
+  assert.ok(!('states' in JSON.parse(text(await d.handle({ action: 'grab', ref: 'e1' })))));
+  await d.close();
+});
+
+// ── 0.16.2, the window pick (pre-publish pass): a number never means a place in the present order ──
+const APPS = () => [win(11, 'Editor', 'Main', [0, 0], [800, 600]), win(12, 'Editor', 'Panel', [100, 100], [300, 200]), win(13, 'Editor', 'Panel', [500, 100], [320, 220]),
+  win(2, 'Mailer', 'Inbox', [400, 200], [500, 400]), win(3, 'Mailer', 'Draft', [10, 500], [200, 100])];
+/** a tool over a roster that the check changes */
+const pickTool = (env) => { const state = { windows: APPS() }; core.twist = (r) => (r.op === 'roster' ? rosterOf(state.windows) : undefined); return { state, ...eltool(env) }; };
+const reads = () => core.ops().filter(r => r.op === 'tree' || (r.op === 'act' && r.args.verb !== 'screenshot')).length;
+const HELD = /no window list is held for "[a-z]+": here it is\. \d windows? match(es)?: #1 .*Nothing was scanned: keep the same app and pass window: <number>$/i;
+
+await check('3: a pick reads the listed window: another application listed between, another spelling, windows reordered, opened and closed', async () => {
+  const { d, state } = pickTool();
+  await d.handle({ action: 'scan', app: 'Editor' });
+  await d.handle({ action: 'scan', app: 'Mailer' });
+  state.windows = APPS().reverse();
+  assert.match(text(await d.handle({ action: 'scan', app: 'Editor', window: 1 })), /read window #1 of 3 listed: "Main" 800x600 at 0,0/);
+  assert.match(text(await d.handle({ action: 'scan', app: 'edit', window: 2 })), /read window #2 of 3 listed: "Panel" 300x200 at 100,100/);
+  assert.match(text(await d.handle({ action: 'scan', app: 'Mailer', window: 2 })), /read window #2 of 2 listed: "Draft"/);
+  state.windows = [win(14, 'Editor', 'New', [1, 1], [90, 90]), ...APPS().reverse().filter(w => w.id !== 'x11:12')];
+  assert.match(text(await d.handle({ action: 'scan', app: 'Editor', window: 3 })), /read window #3 of 3 listed: "Panel" 320x220 at 500,100/);
+  assert.deepEqual(trees(), ['x11:11', 'x11:12', 'x11:3', 'x11:13']);
+  const n = reads();
+  const gone = await d.handle({ action: 'scan', app: 'Editor', window: 2 });
+  assert.match(text(gone), /the listed window #2 has changed: it is gone \(it was "Panel" 300x200 at 100,100\); the windows now: 3 windows match: .*pass window: <number>$/);
+  assert.equal(reads(), n);
+  await d.close();
+});
+await check('3: with no list held for the application nothing is read or written: a different set of applications, no app, a restart', async () => {
+  const none = async (d, a, re = HELD) => {
+    const n = reads(), r = await d.handle({ action: 'scan', ...a });
+    assert.equal(r.isError, true, `${JSON.stringify(a)}: ${text(r)}`);
+    assert.match(text(r), re, JSON.stringify(a));
+    assert.equal(reads(), n, JSON.stringify(a));
+  };
+  const { d, state } = pickTool();
+  await d.handle({ action: 'scan', app: 'Editor' });
+  state.windows = [win(40, 'TextEdit', 'Notes', [5, 5], [50, 50]), ...APPS().reverse()];
+  await none(d, { app: 'edit', window: 1 });   // 'edit' now names two applications: not the list of one of them
+  await none(d, { app: 'Mailer', window: 1 });
+  await none(d, { window: 1 }, /no window list is held for this request.*Nothing was scanned\./);
+  await d.close();
+  const restarted = eltool();
+  await none(restarted.d, { app: 'Editor', window: 1 });
+  const n = reads();
+  const w = await restarted.d.handle({ action: 'set_value', ref: 'e2', text: 'q', screenshot: false });
+  assert.equal(w.isError, true, text(w));
+  assert.equal(reads(), n);
+  await restarted.d.close();
+});
+
+await check('3: a reconnect keeps the list: a pick 31 seconds later, across a closed and reopened connection, reads the listed window, also after it moved', async () => {
+  const { d, state } = pickTool();
+  await d.handle({ action: 'scan', app: 'Editor' });
+  const before = core.connections;
+  await new Promise((res) => setTimeout(res, 31_000));
+  core.closeAll();   // what a core does to an idle connection
+  state.windows = APPS().reverse().map(w => (w.id === 'x11:12' ? { ...w, at: [640, 320], size: [333, 222] } : w));
+  assert.match(text(await d.handle({ action: 'scan', app: 'Editor', window: 2 })), /read window #2 of 3 listed: "Panel" 333x222 at 640,320/);
+  assert.deepEqual(trees(), ['x11:12']);
+  assert.ok(core.connections > before);
+  await d.close();
+});
+await check('3: after a reconnect, the same id in another application, another process or under another title is not read: a fresh list comes', async () => {
+  for (const [change, why] of [[{ app: 'Mailer', pid: 9 }, 'it belongs to another application now'], [{ pid: 9999 }, 'it belongs to another application now'], [{ title: 'Secrets' }, 'it has another title now']]) {
+    const { d, state } = pickTool();
+    await d.handle({ action: 'scan', app: 'Editor' });
+    core.closeAll();
+    state.windows = APPS().map(w => (w.id === 'x11:12' ? { ...w, ...change } : w));
+    const n = reads();
+    const r = await d.handle({ action: 'scan', app: 'Editor', window: 2 });
+    assert.equal(r.isError, true, why);
+    assert.ok(text(r).includes(`the listed window #2 has changed: ${why} (it was "Panel" 300x200 at 100,100); the windows now: `), text(r));
+    assert.match(text(r), /keep the same app and pass window: <number>$/);
+    assert.equal(reads(), n, why);
+    await d.close();
+  }
+});
+
+const INHERITED = ['constructor', 'toString', '__proto__', 'valueOf', 'hasOwnProperty', 'toLocaleString', 'isPrototypeOf', 'propertyIsEnumerable', '__defineGetter__', '__lookupSetter__'];
+await check('6: a name every object inherits, as a reason code or a state, is an ordinary unknown word', async () => {
+  const { d } = tool();
+  for (const [i, code] of INHERITED.entries()) {
+    core.twist = (r) => (r.op === 'act' ? err(code, 'words') : undefined);
+    const r = await d.handle({ action: 'left_click', coordinate: [20 + i * 9, 300], screenshot: false });
+    assert.doesNotMatch(text(r), /native code|\[object|function/, `${code}: ${text(r)}`);
+    assert.ok(text(r).includes('the core refused and nothing says it may be retried'), `${code}: ${text(r)}`);
+    assert.doesNotMatch(refusalOf('click', { code, message: 'm' }, () => { throw new Error('x'); }).message, /native code|function/, code);
+  }
+  await d.close();
+  const states = Object.fromEntries(INHERITED.map(k => [k, true]));
+  for (const s of [JSON.parse(JSON.stringify(states)), INHERITED]) {
+    core.twist = (r) => (r.op === 'tree' ? treeOf([{ ...TREE.rows[0], states: s }]) : undefined);
+    const e = eltool();
+    const scan = await e.d.handle({ action: 'scan' });
+    assert.ok(!scan.isError, text(scan));
+    assert.doesNotMatch(text(scan), /native code|\[object|\(disabled\)/);
+    await e.d.close();
+  }
+});
+await check('6: a tree field that is an object where a text or a number is expected is the worded refusal', async () => {
+  const odd = { toString: 1, valueOf: 1 };
+  const { d } = eltool();
+  for (const part of [{ more: odd }, { app: odd }, { title: {} }, { state_id: [] }, { rows: [{ ...TREE.rows[0], ref: odd }] }, { rows: [{ ...TREE.rows[0], role: {} }] }, { rows: [{ ...TREE.rows[0], value: odd }] }]) {
+    core.twist = (r) => (r.op === 'tree' ? { result: { intent: 'i', result: { ...TREE, ...part } } } : undefined);
+    assert.match(text(await d.handle({ action: 'scan' })), /^no_result: the core's answer could not be read \(the element scan\)/, JSON.stringify(part));
+  }
+  await d.close();
+});
+await check('8: an unreadable reply to an act is an unknown outcome, not a failure; to a read it is not', async () => {
+  for (const reply of [() => 'nonsense\n', (r) => `{"v":7,"id":${r.id},"ok":true,"result":{}}\n`, (r) => `{"v":1,"id":${r.id},"ok":false,"error":{"code":5}}\n`]) {
+    core.twist = (r) => (r.op === 'act' && r.args.verb === 'click' ? { raw: () => [reply(r)] } : undefined);
+    const { d, home } = tool();
+    const r = await d.handle({ action: 'left_click', coordinate: [20, 300], screenshot: false });
+    assert.match(text(r), /^uncertain: the outcome is UNKNOWN: read again before repeating.*could not be read/, text(r));
+    assert.doesNotMatch(text(r), /failed/);
+    assert.equal(rows(home).at(-1).error, 'uncertain');
+    core.twist = (x) => (x.op === 'roster' ? { raw: () => [reply(x)] } : undefined);
+    assert.doesNotMatch((await fails(core.backend().size())).message, /UNKNOWN/);
+    await d.close();
+  }
+});
+await check('9: the MCP registration keeps unknown arguments (also where the SDK\'s schema has no passthrough), and the result names them', async () => {
+  const saved = ['NEXUS_DESKTOP', 'NEXUS_DESKTOP_CORE', 'NEXUS_DESKTOP_CORE_SOCKET', 'NEXUS_DESKTOP_CORE_TOKEN_FILE'].map(k => [k, process.env[k]]);
+  Object.assign(process.env, { NEXUS_DESKTOP: 'virtual', NEXUS_DESKTOP_CORE: '1', NEXUS_DESKTOP_CORE_SOCKET: core.sock, NEXUS_DESKTOP_CORE_TOKEN_FILE: core.tokenFile });
+  try {
+    let reg, call;
+    const d = registerDesktopTool({ tool: (name, description, shape, cb) => { call = cb; return (reg = { inputSchema: { strict: 'no passthrough here, as with zod 4' } }); } }, folder());
+    const parsed = reg.inputSchema.safeParse({ action: 'key', text: 'Return', enter: true, pressEnter: true });
+    assert.deepEqual([parsed.data?.enter, parsed.data?.pressEnter], [true, true]);
+    const r = text(await call({ action: 'key', text: 'Return', enter: true, submit: true, screenshot: false, expect_front: 'Editor' }));
+    assert.match(r, /unknown argument "enter" was IGNORED/);
+    assert.match(r, /"submit" accepted as "press_enter"/);   // a known other spelling is taken, and said
+    await d.close();
+  } finally { for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+});
+
 if (process.env.NCT_TABLE) console.log(table.join('\n'));
 
 // ── the dark control: with NEXUS_DESKTOP_CORE unset the chooser is what it was ──

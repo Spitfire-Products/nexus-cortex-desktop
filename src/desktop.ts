@@ -26,13 +26,13 @@ import { AxWindowsError, JXA_WINDOWS_SYSTEM_EVENTS, describeWindowProblems, list
 import { fromRequest } from './act.js';
 import { windowsBackend } from './backends/windows.js';
 import { nativeCoreBackend, nativeCoreLever, type CaptureCall, type NativeCoreClient } from './backends/native-core.js';
-import { CORE_REASONS, CoreRefusal, coreKeys, isPrintableKey } from './backends/native-core-protocol.js';
+import { CORE_REASONS, CORE_UNKNOWN_OUTCOME, CoreRefusal, coreKeys, isPrintableKey } from './backends/native-core-protocol.js';
 import { RunawayGuard, createsWindow, parseWindowRows, newWindows, readLedger, writeLedger, appendLedger, openLedgerRows, defaultSharedStop, stopFileActive, registerServer, type WinRowInfo } from './guards.js';
 import type { Region4 } from './desktop-script.js';
 import { closest, hotkeyFor, hotkeyCatalog, comboToKeyEquivalent, keyEquivalentTitle, parseKeyEquivalents, parseLine, substitute, MACRO_NAME, type HotkeyPlatform, validateScript, formatValidateReport, parseMenuList } from './desktop-script.js';
 
 type Mode = 'virtual' | 'real';
-const VERSION = '0.16.1';
+const VERSION = '0.16.2';
 /** The version of the code in THIS process (0.12.2: exported for the `--version` flag and tests). */
 export const DESKTOP_VERSION = VERSION;
 /** 0.12.2: the version in the package.json on disk next to the running code, re-read at every call (null = unreadable). A long-lived MCP server keeps
@@ -785,11 +785,24 @@ export function createDesktop(o: DesktopOptions) {
   const coreClient = gated ? (rawBackend as { client?: NativeCoreClient }).client : undefined;
   /** native core: what the audit log keeps of a failure is the reason code, never the message */
   const auditError = (m: string, e?: unknown) => {
+    if (gated && e instanceof CoreRefusal) return e.code;
     const c = gated ? (/^([a-z][a-z0-9_]*): /.exec(m)?.[1] ?? /the desktop core (?:refused|could not say)[^(]*\(([a-z0-9_]+)\)/.exec(m)?.[1]) : undefined;
-    if (c && (c in CORE_REASONS || c === 'no_result')) return c;
+    if (c && (Object.hasOwn(CORE_REASONS, c) || c === 'no_result')) return c;
     // an error of the JavaScript engine can quote the data it failed on (a RegExp's source, a piece of JSON): with the core, only its kind is written down
     const engine = gated && [SyntaxError, RangeError, TypeError, ReferenceError, URIError, EvalError].some(k => e instanceof k);
     return engine ? `internal error (${(e as Error).constructor.name})` : m.slice(0, 300);
+  };
+  /** native core: an action addressed to an element (a ref of the last scan). It goes through the element's own action in the core, not through the keyboard, so it needs no front window. */
+  const byElement = (a: any) => gated && !!rawBackend.axAct && (a.action === 'set_value' || a.action === 'type') && typeof a.ref === 'string' && !!a.ref;
+  /** native core: the core's code when a step or a request has an outcome nobody knows (it may have happened), else null */
+  const unknownOutcome = (m: string) => /^(uncertain|no_result): /.exec(m)?.[1] ?? /^([a-z0-9_]+): the outcome is UNKNOWN/.exec(m)?.[1] ?? null;
+  /** native core: this connection is known to give no screenshot (no capture side, or a token without the scope): the automatic ones are not asked for */
+  const noPictures = () => !!coreClient?.noShots();
+  /** what a result without its picture says: the whole sentence the first time, nothing after that */
+  const noPictureNote = (): string => {
+    const n = coreClient?.noShots(); if (!n || n.said) return '';
+    n.said = true;
+    return ` — done, but no screenshot: ${n.words} — this core takes no screenshots (${n.code}): results carry no picture; scan to see the state`;
   };
   /** native core: the ids of this call, as sent, and whether the core records what it does */
   const coreFields = (cap?: CaptureCall) => (coreClient ? { ...(cap?.sent ?? {}), ...(coreClient.hello?.capture_on === true ? { capture: 'on' } : {}) } : {});
@@ -1048,7 +1061,7 @@ export function createDesktop(o: DesktopOptions) {
   function collectSteps(src: string, vars: Record<string, string>, depth: number): Array<{ action: string; args: any }> {
     const out: Array<{ action: string; args: any }> = []; if (depth > 5) return out;
     src.split('\n').forEach((line, i) => {
-      let st: any; try { st = parseLine(substitute(line, vars, i + 1), i + 1); } catch { return; }
+      let st: any; try { st = parseLine(substitute(line, vars, i + 1), i + 1, { core: gated }); } catch { return; }
       if (!st) return;
       if (st.kind === 'set') vars[st.name] = st.value;
       else if (st.kind === 'macro') { try { out.push(...collectSteps(readMacro(st.name).script, { ...vars, ...st.vars }, depth + 1)); } catch { /* reported when it runs */ } }
@@ -1080,7 +1093,7 @@ export function createDesktop(o: DesktopOptions) {
     let names: string[] = []; try { names = fs.readdirSync(macroDir).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)); } catch { /* none */ }
     const rm = (n: string) => { try { return readMacro(n); } catch { return null; } };
     const g = geo ?? await geometry().catch(() => null);
-    const base = { vars, platform: platformOf({}), macos: backend.name.startsWith('macos'), readMacro: rm, macroNames: names, apps,
+    const base = { core: gated, vars, platform: platformOf({}), macos: backend.name.startsWith('macos'), readMacro: rm, macroNames: names, apps,
       ...(g ? { screen: { width: g.sw, height: g.sh } } : {}) };
     const want = new Map<string, { app?: string; top: string }>();
     validateScript(src, { ...base, menuPaths: (app, top) => { want.set(`${app ?? ''}\u0000${top}`, { app, top }); return null; } });
@@ -1105,7 +1118,7 @@ export function createDesktop(o: DesktopOptions) {
         if (op === 'delete') { fs.unlinkSync(macroPath(a.name)); return { content: [text(`deleted macro ${a.name}`)] }; }
         if (op === 'save') {
           if (typeof a.script !== 'string' || !a.script.trim()) throw new Error('macro save needs script');
-          a.script.split('\n').forEach((l: string, i: number) => parseLine(l.replace(/\$\{[A-Za-z_]\w*\}/g, '0'), i + 1));   // syntax check now, not at replay
+          a.script.split('\n').forEach((l: string, i: number) => parseLine(l.replace(/\$\{[A-Za-z_]\w*\}/g, '0'), i + 1, { core: gated }));   // syntax check now, not at replay
           fs.mkdirSync(macroDir, { recursive: true });
           fs.writeFileSync(macroPath(a.name), JSON.stringify({ name: a.name, description: a.description ?? '', script: a.script, saved_at: new Date().toISOString() }, null, 1));
           return { content: [text(`saved macro ${a.name} (${a.script.split('\n').filter((l: string) => l.trim() && !l.trim().startsWith('#')).length} steps) — run with {action:"run", macro:"${a.name}", vars:{…}}`)] };
@@ -1140,7 +1153,7 @@ export function createDesktop(o: DesktopOptions) {
   };
   const elLine = (el: AxEl, i: number, g: { f: number }) => {
     const [cx, cy] = centerPx(el, g); const label = el.t || el.d;
-    return `${refOf(el, i)}\t${el.r.replace(/^AX/, '')}${el.sr ? `/${el.sr.replace(/^AX/, '')}` : ''}\t${label ? JSON.stringify(label.slice(0, 80)) : '-'}\t@[${cx},${cy}] ${Math.round(el.w / g.f)}×${Math.round(el.h / g.f)}${el.v && el.v !== label ? `\tvalue=${JSON.stringify(el.v.slice(0, 60))}` : ''}${el.vc ? `\t(${cutNote(el)})` : ''}${el.e ? '' : '\t(disabled)'}${el.f ? '\t(focused)' : ''}`;
+    return `${refOf(el, i)}\t${el.r.replace(/^AX/, '')}${el.sr ? `/${el.sr.replace(/^AX/, '')}` : ''}${el.st ? ` ${el.st.join(' ')}` : ''}\t${label ? JSON.stringify(label.slice(0, 80)) : '-'}\t@[${cx},${cy}] ${Math.round(el.w / g.f)}×${Math.round(el.h / g.f)}${el.v && el.v !== label ? `\tvalue=${JSON.stringify(el.v.slice(0, 60))}` : ''}${el.vc ? `\t(${cutNote(el)})` : ''}${el.e || el.st ? '' : '\t(disabled)'}${el.f && !el.st?.includes('focused') ? '\t(focused)' : ''}`;
   };
 
   // ── 0.15: the READ side of the NexusSense verb surface (src/verbs.ts). Internal actions (verb_*): they are not in SHAPE, so the MCP `desktop` tool cannot be asked for them; verbs.ts calls
@@ -1175,10 +1188,10 @@ export function createDesktop(o: DesktopOptions) {
   const preflightOn = () => preflightEnabled(process.env, o.preflight);
   const ownerOf = (x: VWin): OwnerWin => ({ id: String(x.id), ...(tagId(idKindFor(backend.name, 'state'), String(x.id)) ? { ident: tagId(idKindFor(backend.name, 'state'), String(x.id))! } : {}), ...(x.pid ? { pid: x.pid } : {}), app: x.app, th: titleHash(x.title), x: x.x, y: x.y, w: x.w, h: x.h });
   /** the window that owns the rows of an element scan, from the window stack read at scan time */
-  async function scanOwner(g: { f: number }, app: string, windowTitle: string): Promise<{ owner: OwnerWin | null; why?: string }> {
+  async function scanOwner(g: { f: number }, app: string, windowTitle: string, wid?: string): Promise<{ owner: OwnerWin | null; why?: string }> {
     if (!preflightOn()) return { owner: null, why: 'the preflight is off (NEXUS_DESKTOP_PREFLIGHT=off)' };
     if (!backend.windowStack) return { owner: null, why: `this backend cannot read the window stack (${backend.name})` };
-    try { const own = pickOwner(stackToPx(await backend.windowStack(), g.f), app, windowTitle); return own ? { owner: { ...own, ident: tagId(idKindFor(backend.name, 'stack'), own.id)! } } : { owner: null, why: `no window of ${JSON.stringify(app)} was in the window stack at scan time` }; }
+    try { const stack = stackToPx(await backend.windowStack(), g.f); const own = pickOwner(wid ? stack.filter(w => w.id === wid) : stack, app, windowTitle); return own ? { owner: { ...own, ident: tagId(idKindFor(backend.name, 'stack'), own.id)! } } : { owner: null, why: `no window of ${JSON.stringify(app)} was in the window stack at scan time` }; }
     catch (e: any) { return { owner: null, why: `the window stack could not be read at scan time: ${String(e?.message ?? e).slice(0, 80)}` }; }
   }
   const PREFLIGHT_ACTIONS = /^(left_click|right_click|middle_click|double_click|triple_click|mouse_move|scroll|left_click_drag)$/;
@@ -1204,7 +1217,7 @@ export function createDesktop(o: DesktopOptions) {
   const verbRow = (el: AxEl, i: number, g: { f: number; w?: number; h?: number }) => {
     const [cx, cy] = centerPx(el, g); const sec = secure(el);
     return { ref: refOf(el, i), ...(el.vc ? { value_note: cutNote(el) } : {}), role: el.r.replace(/^AX/, ''), ...(el.sr ? { sub: el.sr.replace(/^AX/, '') } : {}), name: (el.t || el.d || '').slice(0, 80), ...(el.v && el.v !== (el.t || el.d) ? { value: sec ? '(hidden: secure field)' : el.v.slice(0, 80) } : {}),
-      cx, cy, w: Math.round(el.w / g.f), h: Math.round(el.h / g.f), ...(el.e ? {} : { disabled: true }), ...(el.f ? { focused: true } : {}), interactive: interactive(el) };
+      cx, cy, w: Math.round(el.w / g.f), h: Math.round(el.h / g.f), ...(el.st ? { states: el.st } : {}), ...(el.e ? {} : { disabled: true }), ...(el.f ? { focused: true } : {}), interactive: interactive(el) };
   };
 
   // ── 0.5: IN-GUEST perception — guest/nexus-guest-uia.ps1 runs inside a Windows VM and answers through a SHARED FOLDER ──
@@ -1409,6 +1422,8 @@ export function createDesktop(o: DesktopOptions) {
     const want = (typeof a.expect_front === 'string' && a.expect_front) ? { re: a.expect_front as string } : null;
     const named = [typeof a.app === 'string' && a.app ? a.app : '', typeof a.window === 'string' && a.window ? a.window : ''].filter(Boolean);
     if (!want && !named.length && a.allow_front_change === true) return;
+    // native core: an element action needs no front window and the core has its own refusals. A condition the caller states (expect_front, app, window) is still checked.
+    if (!want && !named.length && byElement(a)) return;
     if (!want && !named.length && a._in_script && a._focus_set && a.action !== 'set_value') return;   // after the script's own focusing step nothing is read (a front read costs 25-100 ms per step)
     let cur = await frontSignature();
     const say = (why: string) => new Error(`${what} refused: ${why}. The front window is "${cur ?? 'unknown (this backend cannot read it)'}"; nothing was sent. Take a screenshot (it records the front window), focus the target (focus_window), or pass expect_front=<regex> / app / window (+ focus_first:true) or allow_front_change:true.`);
@@ -1710,7 +1725,7 @@ export function createDesktop(o: DesktopOptions) {
       let p: Profile; try { p = JSON.parse(String(a.profile_json ?? '')); } catch (e: any) { throw new Error(`app save needs profile_json (a JSON object): ${e?.message ?? e}`); }
       if (!p?.id || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(p.id) || !p.name || !p.match) throw new Error('profile needs id (a-z0-9_-), name and match');
       // syntax check now — with the macro's own default vars (a coordinate var like focus_xy must parse as X,Y), unknown vars as 0
-      for (const m of p.macros ?? []) m.script.split('\n').forEach((l, i) => parseLine(l.replace(/\$\{([A-Za-z_]\w*)\}/g, (_x, k) => m.vars?.[k] ?? '0'), i + 1));
+      for (const m of p.macros ?? []) m.script.split('\n').forEach((l, i) => parseLine(l.replace(/\$\{([A-Za-z_]\w*)\}/g, (_x, k) => m.vars?.[k] ?? '0'), i + 1, { core: gated }));
       return { content: [text(`saved app profile ${p.id} (${saveProfile(p)})`)] };
     }
     throw new Error(`app op ${op}: list | show | run | verify | note | save`);
@@ -1891,6 +1906,25 @@ export function createDesktop(o: DesktopOptions) {
     if (!hit) throw new Error(`no element ${a.role ? `${a.role} ` : ''}${JSON.stringify(a.label)} in the front window (scan lists what is there)`);
     return hit.ref;
   }
+  /** set_value (and, on the native core, type addressed to an element): write into the element and read it back. */
+  async function writeElement(a: any): Promise<{ content: any[]; isError?: boolean }> {
+    const text = (t: string) => ({ type: 'text', text: t });
+    if (!backend.axAct) throw new Error(AX_ONLY);
+    if (typeof a.text !== 'string') throw new Error('set_value needs text');
+    if (!a.ref && a.label) a = { ...a, ref: (await resolveRef(a)) };
+    const el = refEl(a.ref);
+    const insert = a.insert === true;
+    if (insert && !gated) throw new Error('set_value insert:true (text at the caret, nothing cleared) is on the native core backend only: nothing was sent. Without it, set_value replaces the value and type writes at the caret.');
+    const r = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: insert ? 'insert' : 'set', value: a.text });
+    // native core: the act was done and only the read afterwards was refused: never report that as a failed act (it would be repeated)
+    if (gated && r.note?.startsWith('read back failed')) return { content: [text(`${insert ? 'inserted' : 'set'} ${a.text.length} chars ${insert ? 'into' : 'on'} ${a.ref} — ${r.note}: scan and check before doing it again`)] };
+    if (insert) {
+      const back = r.v.includes(a.text) ? 'read back: the value holds the inserted text' : r.vc ? `read back: ${cutNote(r)}, so the inserted text cannot be checked there` : `read back: the inserted text is NOT in the value (${r.v.length} chars): scan and check before inserting again`;
+      return { content: [text(`inserted ${a.text.length} chars into ${a.ref} at the caret, nothing cleared — ${back}`)] };
+    }
+    const okv = r.vc ? r.vc === [...a.text].length && a.text.startsWith(r.v) : r.v === a.text;   // a cut value: its beginning and its length
+    return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) — read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ''}` : `set ${a.ref}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) — the field may reformat or refuse direct set; use fill_field instead`)], ...(okv ? {} : { isError: true }) };
+  }
   async function act(a: any): Promise<{ content: any[]; isError?: boolean }> {
     const t0 = Date.now();
     if (gated && /^(osa|macshortcut|guest_[a-z_]+)$/.test(a.action)) throw new Error(`${a.action} is not available with the native core backend: it would reach the computer around the core's gate. Nothing was run.`);
@@ -1928,10 +1962,10 @@ export function createDesktop(o: DesktopOptions) {
     // 0.12.2 settle_until_change: a screenshot right after a click can still show the PREVIOUS state. With the flag, the state before the action is
     // fingerprinted and `after` polls until it differs (max settle_ms, default 1500, cap 5000). 0.14: the fingerprint is the CHEAP hash (+ the front window id
     // where the backend has one) — ~25 ms a poll on X11 instead of ~300 ms (import + 3 xdotool spawns); NEXUS_DESKTOP_HASH=legacy restores the old signature.
-    const settleOn = a.settle_until_change === true && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action);
+    const settleOn = a.settle_until_change === true && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action) && !noPictures();
     const preSig = settleOn ? await changeSig() : null;
     // 0.14 adaptive settle: the baseline hash is taken BEFORE the action (one ~25 ms read), only when this call will wait adaptively. rc2: over the region of interest (see roiNow).
-    const adaptiveWait = settleCfg.mode === 'adaptive' && typeof a.settle_ms !== 'number' && !settleOn && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action) && a.action !== 'run';
+    const adaptiveWait = settleCfg.mode === 'adaptive' && typeof a.settle_ms !== 'number' && !settleOn && (a.screenshot ?? true) && !READ_ONLY_ACTIONS.test(a.action) && a.action !== 'run' && !noPictures();
     let point: Pt | null = null; if (adaptiveWait && Array.isArray(a.coordinate)) { try { point = toScreen(a.coordinate, g); } catch { /* invalid: the action reports it */ } }
     const preRoi = adaptiveWait ? await roiNow(g, point, true).catch(() => null) : null;
     const preHash = adaptiveWait ? await screenHash(boxPx(preRoi, g), true).catch(() => null) : null;
@@ -1939,7 +1973,7 @@ export function createDesktop(o: DesktopOptions) {
     let settledHash: { last: string; seen: Set<string>; outcome: string; roi: Box | null } | null = null;
     const settleWait = async (fixedMs: number): Promise<string> => {
       if (typeof a.settle_ms === 'number') { await sleep(Math.max(0, Math.min(5000, a.settle_ms))); return ''; }
-      if (settleCfg.mode === 'adaptive') {
+      if (settleCfg.mode === 'adaptive' && !noPictures()) {
         try {
           // a typed character or a plain key does not move or open windows: its "after" frame is the "before" one; anything else reads the frame again (a new window may have opened)
           const mayOpen = /^(launch|menu|hotkey|focus_window|press|shortcut)$/.test(a.action) || createsWindow(a).length > 0 || (a.action === 'key' && keyNeedsGuard(a.text) === false);   // a plain click uses the "before" frame + the box around the click: a dialog it opens sits over its parent
@@ -1953,9 +1987,17 @@ export function createDesktop(o: DesktopOptions) {
       }
       await sleep(fixedMs); return '';
     };
+    const record = async () => { const f = await frontSignature().catch(() => null); if (f) shotFront = f; };
+    /** native core with no pictures: the act is done, the result carries none. A short fixed wait (no screen to watch) lets a following scan see the state. */
+    const unseen = async (msg: string, remember: boolean, waitMs: number) => {
+      if (waitMs) await sleep(waitMs);
+      if (remember) await record();
+      return { content: [text(msg + noPictureNote() + softNote)] };
+    };
     const after = async (msg: string, remember = false) => {
       const want = a.screenshot ?? true;
-      if (!want) { if (remember) { const f = await frontSignature().catch(() => null); if (f) shotFront = f; } return { content: [text(msg + softNote)] }; }
+      if (!want) { if (remember) await record(); return { content: [text(msg + softNote)] }; }
+      if (noPictures()) return unseen(msg, remember, typeof a.settle_ms === 'number' ? Math.max(0, Math.min(5000, a.settle_ms)) : 300);
       let settled = '';
       if (preSig !== null) {
         const max = Math.max(0, Math.min(5000, a.settle_ms ?? 1500)); const t1 = Date.now(); let changed = false;
@@ -1963,9 +2005,10 @@ export function createDesktop(o: DesktopOptions) {
         if (changed) await sleep(settleCfg.mode === 'fixed' ? 120 : 60);   // let a transition finish
         settled = ` — settled: ${changed ? 'changed' : 'timeout'} (${Date.now() - t1} ms)`;
       } else settled = await settleWait(600);
+      if (noPictures()) return unseen(msg + settled, remember, 0);   // native core: the settle's own capture was the one that was refused: do not ask a second time
       let first: { s: Shot; front: string | null };
       // 0.16 (native core only): the core may refuse the screen read (a token without the capture scope) AFTER it has done the action: say "done, no screenshot", never that the action failed
-      try { first = await shotWithFront(); } catch (e: any) { if (!gated) throw e; return { content: [text(`${msg}${settled} — done, but no screenshot: ${String(e?.message ?? e).slice(0, 500)}`)] }; }
+      try { first = await shotWithFront(); } catch (e: any) { if (!gated) throw e; if (noPictures()) return unseen(msg + settled, remember, 0); return { content: [text(`${msg}${settled} — done, but no screenshot: ${String(e?.message ?? e).slice(0, 500)}`)] }; }
       let { s, front } = first;
       // 0.14 VERIFY after the capture: the screenshot itself takes ~250 ms, so the region can still repaint after the settle returned (the fixed 600 ms wait had the same tail). One cheap hash of
       // the SAME region AFTER the capture; a state not seen while settling (a blinking caret flips between two) means the frame is stale: settle once more and recapture, ONCE.
@@ -2031,7 +2074,7 @@ export function createDesktop(o: DesktopOptions) {
           (f.interactive ? interactive(el) : true) && (f.role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().includes(String(f.role).toLowerCase().replace(/^ax/, '')) : true)
           && (q ? `${el.t}\n${el.d}\n${el.v}`.toLowerCase().includes(q) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0));
         const shown = rows.slice(0, a.limit ?? 120);
-        return { content: [text(`accessibility scan — ${tree.app} / ${JSON.stringify(tree.window)} — ${tree.els.length} elements in ${took} ms${tree.timed_out ? ` — PARTIAL: stopped at the ${Math.round((a.budget_ms ?? 90000) / 1000)} s budget (scope it: window + depth 3-5 + a filter; or budget_ms)` : ''}${tree.diag ? ` — biggest batched node: ${tree.diag.children} children in ${tree.diag.ms} ms (${Object.entries(tree.diag.attr_ms).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}${tree.events ? ` (${tree.events} Apple Events, ${tree.abatched ?? 0} attribute-batched nodes, ${tree.batch === false ? 'properties batch refused → per-element below 4 children, containers only' : `${tree.batched ?? 0} properties-batched`})` : ''}${tree.truncated ? ' (TRUNCATED at max — for big windows scope it up front: window:"…", depth:4–6, and filter {interactive:true} or {hasText:…}; raise max only if needed)' : ''}; ${rows.length} match${rows.length > shown.length ? `, first ${shown.length} shown` : ''}. Coordinates are screenshot px; act with press {ref} / set_value {ref, text} / grab {ref}.\n` +
+        return { content: [text(`accessibility scan — ${tree.app} / ${JSON.stringify(tree.window)}${tree.pick ? ` — read ${tree.pick}` : ''} — ${tree.els.length} elements in ${took} ms${tree.timed_out ? ` — PARTIAL: stopped at the ${Math.round((a.budget_ms ?? 90000) / 1000)} s budget (scope it: window + depth 3-5 + a filter; or budget_ms)` : ''}${tree.diag ? ` — biggest batched node: ${tree.diag.children} children in ${tree.diag.ms} ms (${Object.entries(tree.diag.attr_ms).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}${tree.events ? ` (${tree.events} Apple Events, ${tree.abatched ?? 0} attribute-batched nodes, ${tree.batch === false ? 'properties batch refused → per-element below 4 children, containers only' : `${tree.batched ?? 0} properties-batched`})` : ''}${tree.truncated ? ' (TRUNCATED at max — for big windows scope it up front: window:"…", depth:4–6, and filter {interactive:true} or {hasText:…}; raise max only if needed)' : ''}; ${rows.length} match${rows.length > shown.length ? `, first ${shown.length} shown` : ''}. Coordinates are screenshot px; act with press {ref} / set_value {ref, text} / grab {ref}.\n` +
           shown.map(({ el, i }) => elLine(el, i, g)).join('\n'))] };
       }
       case 'grab': {
@@ -2047,7 +2090,7 @@ export function createDesktop(o: DesktopOptions) {
         const live = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: 'get' });
         const i = lastScan!.els.indexOf(el);
         return { content: [text(JSON.stringify({ ref: refOf(el, i), role: live.r, subrole: live.sr || undefined, title: live.t, description: live.d || undefined, value: live.v, ...(live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {}), help: live.help || undefined,
-          enabled: live.e, focused: live.f, children: live.n, center_px: centerPx(live, g), size_px: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }, null, 1))] };
+          enabled: live.e, focused: live.f, ...(live.st ? { states: live.st } : {}), children: live.n, center_px: centerPx(live, g), size_px: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }, null, 1))] };
       }
       case 'verb_gate': return { content: [text('ok')] };
       case 'verb_refuse': { const why = String(a.reason ?? 'refused'); (a._pre ??= {}).refusal = why; throw new Error(why); }   // 0.15: a state_id the verb layer refused: an error that goes through handle() so the refusal is audited
@@ -2075,11 +2118,11 @@ export function createDesktop(o: DesktopOptions) {
           let winHits: VWin[] = [];
           if (a.windows_too && q && backend.state) winHits = (await verbWindows(g).catch(() => ({ rows: [] as VWin[] }))).rows.filter(x => `${x.title}\n${x.app}`.toLowerCase().includes(q));
           // 0.15 state-bound actions: the window that owns these rows, identified NOW from the window stack (identity + frame the later preflight compares with)
-          const own = await scanOwner(g, tree.app, tree.window);
+          const own = await scanOwner(g, tree.app, tree.window, tree.wid);
           // 0.15.0: the id of the scanned window for the keys-and-text rule, independent of the preflight (which may be off, or the stack unreadable): the front window, when it is the scanned one
           let lookId = own.owner?.ident;   // rc4: the owner's id as the stack read gives it, with its kind (the same kind frontWindowNow gives the front window)
-          if (!lookId) { const fw = await frontWindowNow().catch(() => null); if (fw && !('why' in fw) && fw.id && appMatches(fw.app, tree.app) && (!fw.title || !tree.window || fw.title === tree.window)) lookId = fw.id; }
-          return { content: [text(JSON.stringify({ level: 'elements', app: tree.app, window: tree.window, ...(lookId ? { look_id: lookId } : {}), total: tree.els.length, ms: Date.now() - ts, partial: !!tree.timed_out, rows, ...(winHits.length ? { windows: winHits } : {}), owner: own.owner, ...(own.why ? { owner_note: own.why } : {}) }))] };
+          if (!lookId) { const fw = await frontWindowNow().catch(() => null); if (fw && !('why' in fw) && fw.id && appMatches(fw.app, tree.app) && (!fw.title || !tree.window || fw.title === tree.window) && (!tree.wid || fw.id.endsWith(`:${tree.wid}`))) lookId = fw.id; }
+          return { content: [text(JSON.stringify({ level: 'elements', app: tree.app, window: tree.window, ...(lookId ? { look_id: lookId } : {}), total: tree.els.length, ms: Date.now() - ts, partial: !!tree.timed_out, rows, ...(winHits.length ? { windows: winHits } : {}), ...(tree.pick ? { note: tree.pick } : {}), owner: own.owner, ...(own.why ? { owner_note: own.why } : {}) }))] };
         }
         // no element tree on this backend (X11: AT-SPI is not wired): the scan lists the NATIVE WINDOWS, one row each, so scan -> act by address still works at window level
         const ts = Date.now(); const w = await verbWindows(g); const want = (s: unknown) => (typeof s === 'string' && s ? s.toLowerCase() : null);
@@ -2101,7 +2144,7 @@ export function createDesktop(o: DesktopOptions) {
         const live = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: 'get' });
         const [cx, cy] = centerPx(live, g); const sec = secure(live);
         return { content: [text(JSON.stringify({ ref: a.ref, role: live.r.replace(/^AX/, ''), ...(live.sr ? { sub: live.sr.replace(/^AX/, '') } : {}), name: live.t || live.d || '', ...(live.d && live.t && live.d !== live.t ? { description: live.d } : {}),
-          value: sec ? '(hidden: secure field)' : live.v, ...(live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {}), ...(live.help ? { help: live.help } : {}), enabled: live.e, focused: !!live.f, children: live.n, at: [cx, cy], size: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }))] };
+          value: sec ? '(hidden: secure field)' : live.v, ...(live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {}), ...(live.help ? { help: live.help } : {}), enabled: live.e, focused: !!live.f, ...(live.st ? { states: live.st } : {}), children: live.n, at: [cx, cy], size: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }))] };
       }
       case 'hotkey': if (a.list || !a.name) return { content: [text(`native shortcuts (${platformOf(a)}) — {action:"hotkey", name}:\n${hotkeyCatalog(platformOf(a))}`)] }; break;
       case 'menu': if (a.list || !a.path) {
@@ -2144,10 +2187,11 @@ export function createDesktop(o: DesktopOptions) {
       case 'left_click': case 'right_click': case 'middle_click': case 'double_click': case 'triple_click': {
         const button = a.action === 'right_click' ? 'right' : a.action === 'middle_click' ? 'middle' : 'left';
         const n = a.action === 'double_click' ? 2 : a.action === 'triple_click' ? 3 : 1;
+        const target = gated && !a.coordinate && a.ref ? refEl(a.ref) : null;   // native core: the result names the element
         const p = a.coordinate ? toScreen(a.coordinate, g) : a.ref ? toScreen(centerPx(refEl(a.ref), g), g) : await backend.cursor();
         await backend.click(p, button, n); await verifyAt(p, a.action);
         const front = a.report_front && backend.frontApp ? ` — frontmost app: ${await backend.frontApp().catch(() => '?')}` : '';
-        return after(`${a.action} at [${a.coordinate ?? 'cursor'}]${front}`);
+        return after(target ? `${a.action} on ${target.r.replace(/^AX/, '')} ${JSON.stringify((target.t || target.d || '').slice(0, 80))} [${a.ref}]${front}` : `${a.action} at [${a.coordinate ?? 'cursor'}]${front}`);
       }
       case 'left_click_drag': { const e = toScreen(a.coordinate, g); await backend.drag(toScreen(a.start_coordinate, g), e); await verifyAt(e, 'left_click_drag'); return after(`dragged [${a.start_coordinate}] → [${a.coordinate}]`); }
       case 'scroll': {
@@ -2155,6 +2199,10 @@ export function createDesktop(o: DesktopOptions) {
         await backend.scroll(p, a.scroll_direction ?? 'down', a.scroll_amount ?? 3); return after(`scrolled ${a.scroll_direction ?? 'down'} ×${a.scroll_amount ?? 3}`);
       }
       case 'type': { if (typeof a.text !== 'string' || !a.text) throw new Error('type needs text');
+        if (byElement(a)) {   // native core: the text goes into that element at its caret; no key is pressed
+          if (a.press_enter === true || a.press_enter === 'true') throw new Error('type with a ref puts the text into that element and cannot press Return (a key goes to the front window): send it without press_enter, then key "Return". Nothing was sent.');
+          return writeElement({ ...a, insert: true });
+        }
         // the front-window check ran in frontGuard() before this switch (rc2: also in a cold process, also for key / fill / set_value)
         // 0.13 (#90: `pressEnter` was dropped by the schema and the result said "typed N chars" as if the command had run): Return is its OWN key event after a
         // short pause, and the result says whether it was sent. On macOS a trailing newline in the text is treated the same way.
@@ -2164,7 +2212,11 @@ export function createDesktop(o: DesktopOptions) {
         let ret = '';
         if (enter) {
           await sleep(180);
-          try { await backend.key('Return'); } catch (e: any) { throw new Error(`typed ${typed.length} chars but the Return key was NOT sent (${String(e?.message ?? e).slice(0, 160)})`); }
+          try { await backend.key('Return'); } catch (e: any) {
+            const code = gated ? unknownOutcome(String(e?.message ?? e)) : null;
+            if (code) throw new CoreRefusal(`${code}: ${CORE_UNKNOWN_OUTCOME} — typed ${typed.length} chars; whether the Return key was pressed is NOT known`, code);
+            throw new Error(`typed ${typed.length} chars but the Return key was NOT sent (${String(e?.message ?? e).slice(0, 160)})`);
+          }
           ret = trailing ? ' + Return sent as its own key event (the trailing newline)' : ' + Return sent as its own key event';
         }
         return after(`typed ${typed.length} chars${a.type_via === 'paste' ? ' (paste)' : a.char_delay_ms ? ` (${a.char_delay_ms} ms/char)` : ''}${ret}${enter ? ' — the tool cannot see whether the program acted on it: check with a screenshot or scan' : ''}`); }
@@ -2189,7 +2241,12 @@ export function createDesktop(o: DesktopOptions) {
         const half = { w: Math.round(240 * g.f), h: Math.round(30 * g.f) };
         const r: [number, number, number, number] = [Math.max(0, p.x - half.w), Math.max(0, p.y - half.h), Math.min(g.w, p.x + half.w), Math.min(g.h, p.y + half.h)];
         const zw = Math.min(960, (r[2] - r[0]) * 2), zh = Math.round(zw * (r[3] - r[1]) / (r[2] - r[0]));
-        const crop = await backend.capture(zw, zh, r);
+        let crop: Buffer | null = null;
+        if (gated) {   // native core: the field is filled; a refused picture afterwards is never a failed fill
+          let why = '';
+          if (!noPictures()) { try { crop = await backend.capture(zw, zh, r); } catch (e: any) { why = ` — done, but no zoom: ${String(e?.message ?? e).slice(0, 500)}`; } }
+          if (!crop) return { content: [text(`filled field at [${a.coordinate}] (${sel}${a.escape_first ? ' + Escape' : ''}, ${a.text?.length ?? 0} chars${commit ? `, then ${commit}` : ', no commit key'})${noPictures() ? noPictureNote() : why}`)] };
+        } else crop = await backend.capture(zw, zh, r);
         const parts: any[] = [text(`filled field at [${a.coordinate}] (${sel}${a.escape_first ? ' + Escape' : ''}, ${a.text?.length ?? 0} chars${a.type_via === 'paste' ? ' via paste' : a.char_delay_ms ? ` @${a.char_delay_ms} ms/char` : ''}${commit ? `, then ${commit}` : ', no commit key'}) — zoom of the field below (verify the value; NOT screen coordinates)`), img({ png: crop, width: zw, height: zh })];
         if (a.screenshot === true) { const s = await shot(); parts.push(text(`screenshot ${s.width}×${s.height}`), img(s)); }
         return { content: parts };
@@ -2202,23 +2259,7 @@ export function createDesktop(o: DesktopOptions) {
         if (!r.ok) { const [cx, cy] = centerPx(el, g); const p = toScreen([cx, cy], g); await backend.click(p, 'left', 1); await verifyAt(p, 'press'); return after(`pressed ${a.ref} by clicking its center (${r.note})`); }
         return after(`pressed ${a.ref} (${el.r.replace(/^AX/, '')} ${JSON.stringify(el.t || el.d)}) via ${gated ? r.note : 'AXPress'}`);
       }
-      case 'set_value': {
-        if (!backend.axAct) throw new Error(AX_ONLY);
-        if (typeof a.text !== 'string') throw new Error('set_value needs text');
-        if (!a.ref && a.label) a = { ...a, ref: (await resolveRef(a)) };
-        const el = refEl(a.ref);
-        const insert = a.insert === true;
-        if (insert && !gated) throw new Error('set_value insert:true (text at the caret, nothing cleared) is on the native core backend only: nothing was sent. Without it, set_value replaces the value and type writes at the caret.');
-        const r = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: insert ? 'insert' : 'set', value: a.text });
-        // native core: the act was done and only the read afterwards was refused: never report that as a failed act (it would be repeated)
-        if (gated && r.note?.startsWith('read back failed')) return { content: [text(`${insert ? 'inserted' : 'set'} ${a.text.length} chars ${insert ? 'into' : 'on'} ${a.ref} — ${r.note}: scan and check before doing it again`)] };
-        if (insert) {
-          const back = r.v.includes(a.text) ? 'read back: the value holds the inserted text' : r.vc ? `read back: ${cutNote(r)}, so the inserted text cannot be checked there` : `read back: the inserted text is NOT in the value (${r.v.length} chars): scan and check before inserting again`;
-          return { content: [text(`inserted ${a.text.length} chars into ${a.ref} at the caret, nothing cleared — ${back}`)] };
-        }
-        const okv = r.vc ? r.vc === [...a.text].length && a.text.startsWith(r.v) : r.v === a.text;   // a cut value: its beginning and its length
-        return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) — read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ''}` : `set ${a.ref}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) — the field may reformat or refuse direct set; use fill_field instead`)], ...(okv ? {} : { isError: true }) };
-      }
+      case 'set_value': return writeElement(a);
       case 'hotkey': { const combo = hotkeyFor(a.name, platformOf(a)); await backend.key(combo); return after(`hotkey ${a.name} = ${combo}`); }
       case 'menu': {
         if (!backend.menuInvoke) throw new Error('menu by name is macOS-only — on X11 / inside a Windows VM use hotkeys (alt+letter opens menus) and macros');
@@ -2241,7 +2282,7 @@ export function createDesktop(o: DesktopOptions) {
         if (typeof src !== 'string' || !src.trim()) throw new Error('run needs script (desktop script lines) or macro (a saved macro name)');
         // 0.14: the WHOLE script is compiled (macros expanded, ${vars} and `set` resolved, if/else/end shaped) before the first step runs; any error = nothing runs.
         // NEXUS_DESKTOP_RUN_PRECHECK=0 restores the old lazy behaviour (an unparsable line fails only when it is reached).
-        const prog = compileProgram(src, { vars: { ...(a.vars ?? {}) }, readMacro: (n) => { try { return readMacro(n); } catch { return null; } } });
+        const prog = compileProgram(src, { core: gated, vars: { ...(a.vars ?? {}) }, readMacro: (n) => { try { return readMacro(n); } catch { return null; } } });
         const runnable = process.env.NEXUS_DESKTOP_RUN_PRECHECK === '0' ? { ...prog, errors: [] } : prog;
         if (runnable.errors.length) return { content: [text(`script NOT RUN (nothing was executed) — ${runnable.errors.length} error(s) found before the first step:\n${runnable.errors.map(e => `  ${humanLabel(e.label)}: ${e.message}`).join('\n')}\nrun {script, validate:true} also checks hotkey names, menu paths and the allow-list.`)], isError: true };
         // rc2: a script that would open more than 3 windows is rejected before it runs (NEXUS_DESKTOP_MAX_SCRIPT_WINDOWS raises it)
@@ -2269,7 +2310,9 @@ export function createDesktop(o: DesktopOptions) {
               audit({ action, via: 'script', ms: Date.now() - t1, ok: true, ...coreFields(coreClient?.current()), chars: typeof args.text === 'string' && (action === 'type' || action === 'fill_field') ? (args.text as string).length : undefined });
               return { ...(t !== undefined ? { text: t } : {}), frames };
             } catch (e: any) {
-              const m = String(e?.message ?? e); audit({ action, via: 'script', ms: Date.now() - t1, ok: false, ...coreFields(coreClient?.current()), err_class: errClass(m), error: auditError(m, e) }); throw e;
+              const m = String(e?.message ?? e); audit({ action, via: 'script', ms: Date.now() - t1, ok: false, ...coreFields(coreClient?.current()), err_class: errClass(m), error: auditError(m, e) });
+              const code = gated ? unknownOutcome(m) : null; if (code && e && typeof e === 'object') e.unknownOutcome = code;
+              throw e;
             }
           },
           async front() {
@@ -2284,7 +2327,11 @@ export function createDesktop(o: DesktopOptions) {
           hash: (r) => screenHash(r),
           async observe(mode, region) {
             if (mode === 'text') { const f = await io.front(); return { text: `front: ${f.app || '-'}${f.window ? ` — ${f.window}` : ''}` }; }
-            const r = mode === 'region' ? await act({ action: 'zoom', region, zoom_factor: 1, _in_script: true }) : await act({ action: 'screenshot', _in_script: true });
+            const none = () => { const n = noPictureNote().replace(/^ — /, ''); return n ? { text: n } : {}; };
+            if (noPictures()) return none();
+            let r: { content: any[] };
+            try { r = mode === 'region' ? await act({ action: 'zoom', region, zoom_factor: 1, _in_script: true }) : await act({ action: 'screenshot', _in_script: true }); }
+            catch (e) { if (!noPictures()) throw e; return none(); }
             const im = (r.content ?? []).find((c: any) => c.type === 'image'); const tx = (r.content ?? []).find((c: any) => c.type === 'text');
             if (!im) return { text: tx?.text };
             const png = Buffer.from(im.data, 'base64'); return { text: tx?.text, frame: { png, ...pngWH(png) } };
@@ -2294,14 +2341,17 @@ export function createDesktop(o: DesktopOptions) {
         const ret = prog.ret ?? (a.return ? { mode: String(a.return) as any, region: a.region !== undefined ? normRegion(a.region) ?? undefined : undefined } : a.screenshot === false ? { mode: 'none' as const } : { mode: 'full' as const });
         let rep: RunReport;
         try { rep = await runProgram({ ...runnable, ret }, io, {}); } finally { if (hb) clearInterval(hb); }
-        const lines = rep.steps.filter(r => r.status !== 'skipped').map(r => `${r.label} ${r.display}${r.kind === 'if' || /^(wait_|scan|shot|zoom)/.test(r.kind) ? ` [${r.kind}]` : ''} — ${r.ms} ms${r.status === 'ok' ? '' : ` — ${r.status.toUpperCase()}`}${r.note && (r.kind === 'if' || r.kind.startsWith('wait_') || r.status !== 'ok') ? ` — ${r.note}` : ''}`);
+        // native core: a step whose outcome nobody knows is not a failed step. Its line starts with the reason code.
+        const lines = rep.steps.filter(r => r.status !== 'skipped').map(r => r.status === 'unknown'
+          ? `${String(r.note).split(':')[0]} — ${r.label} ${r.display} — ${r.ms} ms — UNKNOWN — read again before repeating; the script stopped here — ${r.note}`
+          : `${r.label} ${r.display}${r.kind === 'if' || /^(wait_|scan|shot|zoom)/.test(r.kind) ? ` [${r.kind}]` : ''} — ${r.ms} ms${r.status === 'ok' ? '' : ` — ${r.status.toUpperCase()}`}${r.note && (r.kind === 'if' || r.kind.startsWith('wait_') || r.status !== 'ok') ? ` — ${r.note}` : ''}`);
         const jsonPart = (extra: object) => text(`run-result ${JSON.stringify({ ok: rep.ok, ms: rep.ms, steps: rep.steps.map(r => ({ n: r.n, label: r.label, kind: r.kind, status: r.status, ms: r.ms })), ...extra })}`);
         const parts: any[] = [];
         const framePart = (f: Frame) => [text(f.label ?? 'frame'), img({ png: f.png, width: f.width, height: f.height })];
         if (!rep.ok) {
           const f = rep.failure!; const st = f.front ? `\nstate at that point: front "${f.front.app || '-'}${f.front.window ? ` — ${f.front.window}` : ''}"` : '';
           parts.push(text(`script STOPPED at ${humanLabel(f.step.label)} (${f.step.display}), step ${f.step.n}: ${f.message}${st}\n${lines.join('\n')}`), ...rep.frames.flatMap(framePart));
-          try {   // a cropped frame around the failing point (or a small whole-screen frame when the step has no point)
+          if (!noPictures()) try {   // a cropped frame around the failing point (or a small whole-screen frame when the step has no point)
             const gg = geo ?? await geometry();
             const crop = f.at ? await act({ action: 'zoom', region: [Math.max(0, f.at[0] - 200), Math.max(0, f.at[1] - 130), Math.min(gg.sw, f.at[0] + 200), Math.min(gg.sh, f.at[1] + 130)], zoom_factor: 1, _in_script: true })
               : await act({ action: 'shot', scale: 0.5, _in_script: true });
@@ -2362,11 +2412,13 @@ export function createDesktop(o: DesktopOptions) {
     const t0 = Date.now();
     // 0.13: unknown arguments are aliased or REPORTED (the schema used to strip them: field #89 `title`, #90 `pressEnter` — the action ran without them and said nothing)
     const argNotes: string[] = []; const a = normalizeArgs(a0, argNotes);
+    // a NUMBER for `window` names one of several matching windows in a scan of the native core; everywhere else it is the string it would have been
+    if (typeof a?.window === 'number' && !(gated && /^(scan|verb_scan)$/.test(a.action))) a.window = String(a.window);
     // every action is audited uniformly (0.2.6): ms + ok + err_class feed the `stats` action; typed text by LENGTH only
     if (a._bind) a._pre = {};   // 0.15: filled by preflightGate (the audit row and the result read it)
     const bound = () => (a._bind ? { state_id: a._bind.state_id, ...(a._bind.state_id_given ? { state_id_given: a._bind.state_id_given } : {}), ref: a._bind.ref, ...(typeof a._bind.acts === 'number' ? { acts: a._bind.acts } : {}), preflight: summarizePreflight(a._pre), ...(a._pre?.out ? { preflight_checks: a._pre.out } : {}) } : {});
     const base = () => ({ action: a.action, ms: Date.now() - t0, coordinate: a.coordinate, key: a.action === 'key' ? loggedKey(a.text) : undefined, ...coreFields(cap), ...bound(),
-      chars: (a.action === 'type' || a.action === 'fill_field' || a.action === 'set_value' || a.action === 'guest_set_value') && typeof a.text === 'string' ? a.text.length : a.action === 'verb_refuse' && Number.isFinite(a.chars) ? a.chars : undefined, via: (a.action === 'type' || a.action === 'fill_field') ? (a.type_via ?? (a.char_delay_ms ? `keys+${a.char_delay_ms}ms` : 'keys')) : undefined, app: a.app, window: a.window, shot: a.screenshot ?? undefined, ...(opts?.verb ? { verb: opts.verb } : {}) });
+      chars: (a.action === 'type' || a.action === 'fill_field' || a.action === 'set_value' || a.action === 'guest_set_value') && typeof a.text === 'string' ? a.text.length : a.action === 'verb_refuse' && Number.isFinite(a.chars) ? a.chars : undefined, via: byElement(a) && a.action === 'type' ? 'element' : (a.action === 'type' || a.action === 'fill_field') ? (a.type_via ?? (a.char_delay_ms ? `keys+${a.char_delay_ms}ms` : 'keys')) : undefined, app: a.app, window: a.window, shot: a.screenshot ?? undefined, ...(opts?.verb ? { verb: opts.verb } : {}) });
     // 0.6: stale-ref check BEFORE the action; after it, one fresh poll (when watching) so the action's own effects are reported, then the
     // trailer with every event the agent has not seen (during this action / since its last call)
     // attribution: a poll right BEFORE a mutating action files earlier changes under "since your last call", not under this action
@@ -2543,7 +2595,7 @@ const SHAPE = {
     region: z.union([z.array(z.number()), z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), z.object({ x1: z.number(), y1: z.number(), x2: z.number(), y2: z.number() })]).optional().describe('zoom / shot / run return region: [x1, y1, x2, y2] or {x, y, width, height} in screenshot pixels'),
     zoom_factor: z.number().min(1).max(4).optional(),
     app: z.string().optional().describe('launch: app to open (allow-listed); focus_window: the app (with title: the app whose window you want)'),
-    window: z.string().optional().describe('focus_window: app name, window id or title (with app: the window title)'),
+    window: z.union([z.string(), z.number().int().min(1)]).optional().describe('focus_window: app name, window id or title (with app: the window title); scan: a window title, or (native core backend) the number of one of several matching windows, as the scan listed them'),
     title: z.string().optional().describe('focus_window: a substring of the WINDOW title to raise, inside the app named by app (iTerm2 / Terminal keep every window in one process; the title picks the one)'),
     press_enter: z.boolean().optional().describe('type: press Return as its OWN key event after the text (a short pause between), and say so in the result. A trailing newline in text does the same on macOS'),
     save: z.union([z.boolean(), z.string()]).optional().describe('screenshot / zoom: write the PNG to disk and return its file name. true = <home>/screenshots/desktop-<time>.png; a string = a .png name under <home>/screenshots (or a folder in NEXUS_DESKTOP_SAVE_DIRS)'),
@@ -2582,7 +2634,8 @@ export function registerDesktopTool(server: any, home: string, opts: { preflight
   registerServer(d.sharedStopFile, { version: VERSION, home, script: String(process.argv[1] ?? '') });   // rc2: lets `nexus-desktop panic` find this server by exact identity
   const reg = server.tool('desktop', DESCRIPTION, SHAPE, async (args: any) => d.handle(args));
   // 0.13: keep unknown arguments (the default schema STRIPS them, so `pressEnter` / `title` vanished without a trace); handle() aliases or reports them
-  try { if (reg?.inputSchema?.passthrough) reg.inputSchema = reg.inputSchema.passthrough(); } catch { /* the SDK keeps the strict schema: unknown arguments are dropped as before */ }
+  // the schema is built here: with zod 4 the SDK's own object has no passthrough(), and unknown arguments were stripped without a word
+  try { if (reg?.inputSchema) reg.inputSchema = z.object(SHAPE).passthrough(); } catch { /* the SDK keeps the strict schema: unknown arguments are dropped */ }
   process.stderr.write(`[nexus-browser] desktop tool ON (${mode}, ${d.backend.name}); stop file ${d.stopFile}; mode comes from NEXUS_DESKTOP (cortex desktop enable --real | --virtual)\n`);
   return d;
 }

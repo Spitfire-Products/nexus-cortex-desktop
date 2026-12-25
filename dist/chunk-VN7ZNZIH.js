@@ -106,17 +106,31 @@ var CORE_REASONS = {
 var CORE_UNKNOWN_OUTCOME = "the outcome is UNKNOWN: read again before repeating, do not retry blindly";
 var CORE_WORDS_DROPPED = "(the core's own words were dropped: they could not be made safe)";
 var NOT_RETRYABLE = "the core refused and nothing says it may be retried";
+var coreReason = (code) => Object.hasOwn(CORE_REASONS, code) ? CORE_REASONS[code] : void 0;
 function refusalOf(what, e, clean2 = (s) => s) {
-  let code = "unknown";
-  try {
-    code = String(e.code).replace(/[^a-z0-9_]/gi, "").slice(0, 40) || "unknown";
-  } catch {
-  }
+  const code = codeOf(e, clean2);
   try {
     return wordedRefusal(what, code, e, clean2);
   } catch {
     return wordlessRefusal(what, code, e);
   }
+}
+function codeOf(e, clean2) {
+  try {
+    const code = String(e.code);
+    if (!/^[a-z0-9_]{1,40}$/i.test(code)) return "unknown";
+    return Object.hasOwn(CORE_REASONS, code) || code === "no_result" || clean2(code) === code ? code : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+var CORE_MAX_WORDS = 4e3;
+function boundedClean(raw, max, clean2) {
+  if (raw.length <= max) return clean2(raw);
+  if (clean2("") === "<text>") return "<text>";
+  let out = clean2(raw.slice(0, max + 256));
+  if (!/<(text|token)>$/.test(out)) out = out.slice(0, -256);
+  return `${out.slice(0, max)}... (cut at ${max.toLocaleString("en-US")} of ${raw.length.toLocaleString("en-US")} characters)`;
 }
 function wordlessRefusal(what, code, e) {
   let kind = "", raw = "";
@@ -130,19 +144,19 @@ function wordlessRefusal(what, code, e) {
   }
   const unknown = code !== "uncertain" && (kind === "uncertain" || kind === "timeout" || /outcome is unknown/i.test(raw));
   const head = unknown ? `the desktop core could not say whether ${what} was done (${code})` : `the desktop core refused ${what} (${code})`;
-  return new CoreRefusal(`${code}: ${unknown ? CORE_UNKNOWN_OUTCOME : CORE_REASONS[code] ?? NOT_RETRYABLE} \u2014 ${head} ${CORE_WORDS_DROPPED}`, code);
+  return new CoreRefusal(`${code}: ${unknown ? CORE_UNKNOWN_OUTCOME : coreReason(code) ?? NOT_RETRYABLE} \u2014 ${head} ${CORE_WORDS_DROPPED}`, code);
 }
 function wordedRefusal(what, code, e, clean2) {
   const raw = String(e.message ?? "").trim();
-  const msg = clean2(raw);
+  const msg = boundedClean(raw, CORE_MAX_WORDS, clean2);
   const kind = String(e.data?.kind ?? "").toLowerCase();
   const unknown = code !== "uncertain" && (kind === "uncertain" || kind === "timeout" || /outcome is unknown/i.test(raw));
   const head = unknown ? `the desktop core could not say whether ${what} was done (${code})` : `the desktop core refused ${what} (${code})`;
   let tail = "";
-  if (code === "needs_approval") tail = ` (approval ${String(e.data?.approval ?? "?")}: a person with the core's owner token decides; this backend cannot approve, and the call was not done. A caller token with a standing grant for this verb runs it without asking.)`;
+  if (code === "needs_approval") tail = ` (approval ${boundedClean(String(e.data?.approval ?? "?"), 200, clean2)}: a person with the core's owner token decides; this backend cannot approve, and the call was not done. A caller token with a standing grant for this verb runs it without asking.)`;
   else if (code === "scope") tail = " (the scopes of a token are chosen when it is made)";
   if (what === "screenshot") return new CoreRefusal(`${head}: ${msg}${tail}`, code, e.data);
-  const say = unknown ? CORE_UNKNOWN_OUTCOME : CORE_REASONS[code] ?? NOT_RETRYABLE;
+  const say = unknown ? CORE_UNKNOWN_OUTCOME : coreReason(code) ?? NOT_RETRYABLE;
   return new CoreRefusal(`${code}: ${say} \u2014 ${head}: ${msg}${tail}`, code, e.data);
 }
 function noResult(what) {
@@ -175,31 +189,39 @@ function replaceFolded(s, needle, alone) {
   }
   return res + s.slice(done);
 }
+var SCRUB_MIN_END_PIECE = 6;
+var SCRUB_MIN_PIECE = 12;
 function scrubText(message, texts) {
   let out = message;
   for (const t of texts) {
     if (!t) continue;
     if (t.length > SCRUB_MAX_TEXT) return "<text>";
     const forms = [.../* @__PURE__ */ new Set([t, JSON.stringify(t).slice(1, -1), t.trim()])].filter(Boolean).sort((a, b) => b.length - a.length);
-    const needles = [...new Set(forms.flatMap((f) => [fold(f), fold(f.toLowerCase()), fold(f.toUpperCase())]))].sort((a, b) => b.length - a.length);
+    const spellings = (f) => [.../* @__PURE__ */ new Set([fold(f), fold(f.toLowerCase()), fold(f.toUpperCase())])];
+    const needles = [...new Set(forms.flatMap(spellings))].sort((a, b) => b.length - a.length);
     for (const n of needles) out = replaceFolded(out, n, n.length < 6);
-    const N = 12;
+    const N = SCRUB_MIN_PIECE;
     for (const f of forms) {
       if (f.length <= N) continue;
       const grams = /* @__PURE__ */ new Set();
-      for (let i2 = 0; i2 + N <= f.length; i2++) grams.add(f.slice(i2, i2 + N));
+      for (const s of spellings(f)) for (let i2 = 0; i2 + N <= s.length; i2++) grams.add(s.slice(i2, i2 + N));
+      const hay = fold(out);
       let res = "", i = 0;
       while (i < out.length) {
-        if (!grams.has(out.slice(i, i + N))) {
+        if (!grams.has(hay.slice(i, i + N))) {
           res += out[i++];
           continue;
         }
         let j = i + N;
-        while (j < out.length && grams.has(out.slice(j - N + 1, j + 1))) j++;
+        while (j < out.length && grams.has(hay.slice(j - N + 1, j + 1))) j++;
         res += "<text>";
         i = j;
       }
       out = res;
+    }
+    for (let len = N - 1; len >= SCRUB_MIN_END_PIECE; len--) {
+      const ends = new Set(forms.filter((f) => f.length > len).flatMap((f) => [f.slice(0, len), f.slice(-len)]).filter((p) => p.trim()).flatMap(spellings));
+      for (const n of ends) out = replaceFolded(out, n, false);
     }
   }
   return out;
@@ -228,11 +250,25 @@ var clean = (s) => String(s ?? "").replace(/[\t\r\n]+/g, " ");
 var toDeskWin = (w) => ({ id: localWindowId(w.id), app: w.app, title: w.title ?? "", ...w.pid ? { pid: w.pid } : {}, x: w.at[0], y: w.at[1], w: w.size[0], h: w.size[1], ...w.minimized ? { min: true } : {} });
 var toStackWin = (w, layers) => ({ id: localWindowId(w.id), app: w.app, ...w.pid ? { pid: w.pid } : {}, title: w.title ?? "", x: w.at[0], y: w.at[1], w: w.size[0], h: w.size[1], ...w.minimized ? { min: true } : {}, ...layers ? { layer: w.layer } : {} });
 var windowsText = (r) => r.windows.map((w) => `${localWindowId(w.id)}	${clean(w.title)}	${w.at[0]},${w.at[1]} ${w.size[0]}x${w.size[1]}	${clean(w.app)}`).join("\n") || "(no visible windows)";
+function stateWords(raw) {
+  let words = [];
+  if (Array.isArray(raw)) words = raw;
+  else if (raw && typeof raw === "object") {
+    words = Object.entries(raw).map(([name, v]) => {
+      const k = name.toLowerCase();
+      if (k === "enabled") return v === false ? "disabled" : null;
+      if (v === true) return k;
+      return v === false && k === "checked" ? "unchecked" : v === false && k === "expanded" ? "collapsed" : null;
+    });
+  }
+  return words.filter((w) => typeof w === "string").map((w) => w.toLowerCase()).filter((w) => /^[a-z][a-z_-]{0,23}$/.test(w)).slice(0, 8);
+}
 function coreAxEl(row, path) {
   const secure = typeof row.hidden === "string";
   const [cx, cy] = row.at ?? [0, 0], [w, h] = row.size ?? [0, 0];
   const role = String(row.role ?? "Unknown").replace(/^AX/, "");
   const cut = !secure && row.value_truncated === true && typeof row.value_chars === "number" ? row.value_chars : 0;
+  const st = stateWords(row.states);
   return {
     p: path,
     ...row.ref ? { ref: String(row.ref) } : {},
@@ -246,8 +282,9 @@ function coreAxEl(row, path) {
     y: cy - Math.floor(h / 2),
     w,
     h,
-    e: true,
-    ...row.focused ? { f: true } : {}
+    e: !st.includes("disabled"),
+    ...row.focused || st.includes("focused") ? { f: true } : {},
+    ...st.length ? { st } : {}
   };
 }
 var MODS = { ctrl: "ctrl", control: "ctrl", shift: "shift", alt: "alt", option: "alt", opt: "alt", cmd: "meta", command: "meta", meta: "meta", super: "meta", win: "meta", windows: "meta" };
@@ -385,9 +422,14 @@ export {
   CORE_REASONS,
   CORE_UNKNOWN_OUTCOME,
   CORE_WORDS_DROPPED,
+  coreReason,
   refusalOf,
+  CORE_MAX_WORDS,
+  boundedClean,
   noResult,
   SCRUB_MAX_TEXT,
+  SCRUB_MIN_END_PIECE,
+  SCRUB_MIN_PIECE,
   scrubText,
   captureRunOk,
   captureTaskOk,
@@ -405,4 +447,4 @@ export {
   pngFromBgrx,
   NATIVE_CORE_CAPABILITIES
 };
-//# sourceMappingURL=chunk-IC4SPJBZ.js.map
+//# sourceMappingURL=chunk-VN7ZNZIH.js.map

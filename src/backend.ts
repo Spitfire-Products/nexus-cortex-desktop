@@ -51,7 +51,7 @@ export interface DesktopBackend {
   shortcutList?(app: string): Promise<Record<string, string>>;
   shortcutRemove?(app: string, title: string): Promise<string>;
   /** 0.4 (macOS) / 0.14 (Windows UI Automation): the accessibility element tree of an app's window — nexus-sense scan/grab parity for native apps. */
-  axScan?(o: { app?: string; window?: string; max?: number; depth?: number; budget_ms?: number }): Promise<AxTree>;
+  axScan?(o: { app?: string; window?: string | number; /* a number (native core only) = one of several matching windows */ max?: number; depth?: number; budget_ms?: number }): Promise<AxTree>;
   /** `insert` (text at the caret, nothing cleared) is the native core backend's only; the tool never asks another backend for it. */
   axAct?(o: { app: string; window: string; path: number[]; act: 'press' | 'set' | 'insert' | 'get'; value?: string }): Promise<AxEl & { ok: boolean; note?: string }>;
   /** 0.6: a cheap snapshot for desktop context + the event watcher (front app/window, windows, apps, focused element role/title/value length+hash). */

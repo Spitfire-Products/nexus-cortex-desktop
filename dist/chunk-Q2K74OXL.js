@@ -6,10 +6,10 @@ import {
 } from "./chunk-HGVXLXW5.js";
 import {
   CAPABILITY_TABLE
-} from "./chunk-XDM37XZD.js";
+} from "./chunk-TJEY56VJ.js";
 import {
   HOTKEYS
-} from "./chunk-OEKL233X.js";
+} from "./chunk-X4BAL5BW.js";
 
 // src/verbs.ts
 import fs from "node:fs";
@@ -296,9 +296,10 @@ var VERB_READS = {
 var MUTATING_VERBS = /* @__PURE__ */ new Set(["click", "type", "paste", "scroll", "keypress", "hover", "run_shortcut", "execute", "windowAction"]);
 function fmtRow(r, detail = "standard") {
   const name = r.name ? ` ${JSON.stringify(r.name)}` : " -";
-  if (detail === "quick") return `${r.ref} ${r.role}${name}`;
-  const base = `${r.ref} ${r.role}${r.sub && detail === "full" ? `/${r.sub}` : ""}${name}${r.app ? ` ${r.app}` : ""} @${r.cx},${r.cy} ${r.w}x${r.h}`;
-  const extra = [r.value !== void 0 ? `value=${JSON.stringify(r.value)}` : "", r.value_note ? `(${r.value_note})` : "", r.id && detail === "full" ? `id=${r.id}` : "", r.disabled ? "(disabled)" : "", r.focused ? "(focused)" : ""].filter(Boolean).join(" ");
+  const states = r.states ? ` ${r.states.join(" ")}` : "";
+  if (detail === "quick") return `${r.ref} ${r.role}${states}${name}`;
+  const base = `${r.ref} ${r.role}${r.sub && detail === "full" ? `/${r.sub}` : ""}${states}${name}${r.app ? ` ${r.app}` : ""} @${r.cx},${r.cy} ${r.w}x${r.h}`;
+  const extra = [r.value !== void 0 ? `value=${JSON.stringify(r.value)}` : "", r.value_note ? `(${r.value_note})` : "", r.id && detail === "full" ? `id=${r.id}` : "", r.disabled && !r.states ? "(disabled)" : "", r.focused && !r.states?.includes("focused") ? "(focused)" : ""].filter(Boolean).join(" ");
   return extra ? `${base} ${extra}` : base;
 }
 function pickByText(rows, text) {
@@ -665,7 +666,7 @@ note: ${s.note}` : ""));
       const s = await doScan("snapshot", c);
       const cap = Math.max(1, Math.min(2e3, Number.isFinite(a.maxNodes) ? Math.floor(a.maxNodes) : 400));
       const shown = s.rows.slice(0, cap);
-      return ok([`snapshot ${s.app || "?"} \u2014 ${JSON.stringify(s.window)} \u2014 ${s.rows.length} rows${s.level === "windows" ? " (windows: no element tree yet)" : ""} \u2014 state ${s.state_id}`, ...shown.map((r) => fmtRow(r, "quick")), ...s.rows.length > cap ? [`+${s.rows.length - cap} more (raise maxNodes)`] : []].join("\n"));
+      return ok([`snapshot ${s.app || "?"} \u2014 ${JSON.stringify(s.window)} \u2014 ${s.rows.length} rows${s.level === "windows" ? " (windows: no element tree yet)" : ""} \u2014 state ${s.state_id}`, ...shown.map((r) => fmtRow(r, "quick")), ...s.rows.length > cap ? [`+${s.rows.length - cap} more (raise maxNodes)`] : [], ...s.note ? [`note: ${s.note}`] : []].join("\n"));
     },
     async get_content(a) {
       const max = Math.max(100, Math.min(2e5, Number.isFinite(a.maxLength) ? Math.floor(a.maxLength) : 5e4));
@@ -946,4 +947,4 @@ export {
   verbsEnabled,
   registerVerbTools
 };
-//# sourceMappingURL=chunk-JGZ74FYY.js.map
+//# sourceMappingURL=chunk-Q2K74OXL.js.map

@@ -222,7 +222,7 @@ var targetOf = (words, line, what) => {
   if (rest.length >= 2) return { role: rest[0], label: rest.slice(1).join(" ") };
   throw new Error(`line ${line}: ${what} needs a ref (e12) or ROLE "LABEL"`);
 };
-function parseLine(raw, line) {
+function parseLine(raw, line, opts = {}) {
   const src = raw.replace(/^\s+|\s+$/g, "");
   if (!src || src.startsWith("#")) return null;
   const sp = src.indexOf(" ");
@@ -266,7 +266,14 @@ function parseLine(raw, line) {
     case "dclick":
     case "tclick":
     case "rclick":
-      return A({ action: { click: "left_click", dclick: "double_click", tclick: "triple_click", rclick: "right_click" }[verb], coordinate: XY(words[0], line) });
+      return A({ action: { click: "left_click", dclick: "double_click", tclick: "triple_click", rclick: "right_click" }[verb], ...opts.core && words.length === 1 && /^e\d+$/.test(words[0]) ? { ref: words[0] } : { coordinate: XY(words[0], line) } });
+    case "insert": {
+      if (!opts.core) break;
+      const sep = rest.indexOf(" -- ");
+      if (sep < 0) throw new Error(`line ${line}: insert REF | ROLE "LABEL" -- TEXT`);
+      const t = targetOf(tokens(rest.slice(0, sep)), line, "insert");
+      return A({ action: "set_value", ...t, text: unquote(rest.slice(sep + 4)), insert: true });
+    }
     case "move":
       return A({ action: "mouse_move", coordinate: XY(words[0], line) });
     case "drag":
@@ -457,7 +464,7 @@ function validateScript(src, o) {
       let st = null, perr = "";
       for (const ph of ["0", "0,0"]) {
         try {
-          st = parseLine(raw.replace(/\$\{([A-Za-z_]\w*)\}/g, (_x, n) => defined.has(n) ? vars[n] ?? ph : ph), ln);
+          st = parseLine(raw.replace(/\$\{([A-Za-z_]\w*)\}/g, (_x, n) => defined.has(n) ? vars[n] ?? ph : ph), ln, { core: o.core });
           perr = "";
           break;
         } catch (e) {
@@ -634,4 +641,4 @@ export {
   validateScript,
   formatValidateReport
 };
-//# sourceMappingURL=chunk-OEKL233X.js.map
+//# sourceMappingURL=chunk-X4BAL5BW.js.map

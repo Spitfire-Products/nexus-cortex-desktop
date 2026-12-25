@@ -21,7 +21,7 @@ function toRequest(id, a) {
     case "type":
       return { id, kind: "type", text: String(a.text ?? ""), ...a.type_via ? { via: a.type_via } : {}, ...a.char_delay_ms != null ? { charDelayMs: Number(a.char_delay_ms) } : {}, ...a.press_enter ? { pressEnter: true } : {} };
     case "set_value":
-      return { id, kind: "set_value", target: tgt(), text: String(a.text ?? "") };
+      return { id, kind: "set_value", target: tgt(), text: String(a.text ?? ""), ...a.insert === true ? { insert: true } : {} };
     case "press":
       return { id, kind: "press", target: tgt() };
     case "scroll":
@@ -43,7 +43,7 @@ function fromRequest(r) {
     case "type":
       return { action: "type", text: r.text, ...r.via ? { type_via: r.via } : {}, ...r.charDelayMs != null ? { char_delay_ms: r.charDelayMs } : {}, ...r.pressEnter ? { press_enter: true } : {} };
     case "set_value":
-      return { action: "set_value", text: r.text, ...t(r.target) };
+      return { action: "set_value", text: r.text, ...t(r.target), ...r.insert ? { insert: true } : {} };
     case "press":
       return { action: "press", ...t(r.target) };
     case "scroll":
@@ -65,4 +65,4 @@ export {
   fromRequest,
   isTyped
 };
-//# sourceMappingURL=chunk-BQPZAF37.js.map
+//# sourceMappingURL=chunk-TK6Q77J4.js.map

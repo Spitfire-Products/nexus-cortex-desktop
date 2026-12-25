@@ -115,13 +115,34 @@ export const CORE_REASONS: Record<string, string> = {
 export const CORE_UNKNOWN_OUTCOME = 'the outcome is UNKNOWN: read again before repeating, do not retry blindly';
 export const CORE_WORDS_DROPPED = "(the core's own words were dropped: they could not be made safe)";
 const NOT_RETRYABLE = 'the core refused and nothing says it may be retried';
+/** The sentence for a reason code. The code is the core's word: only a code of the table itself has one (`constructor` and the like are names every object inherits). */
+export const coreReason = (code: string): string | undefined => (Object.hasOwn(CORE_REASONS, code) ? CORE_REASONS[code] : undefined);
 /** `what` = the verb or read that was refused. The reason code comes FIRST, then one sentence, then the core's own words. A screen capture refusal is passed on as the core words it.
  *  `clean` is applied to the CORE's words only (they may repeat the request), never to the code or the sentence.
  *  If anything here fails, the refusal is the code and its sentence alone: the failure's own message can quote the request, so it is neither kept nor passed on. */
 export function refusalOf(what: string, e: CoreError, clean: (words: string) => string = (s) => s): CoreRefusal {
-  let code = 'unknown';
-  try { code = String(e.code).replace(/[^a-z0-9_]/gi, '').slice(0, 40) || 'unknown'; } catch { /* stays unknown */ }
+  const code = codeOf(e, clean);
   try { return wordedRefusal(what, code, e, clean); } catch { return wordlessRefusal(what, code, e); }
+}
+/** The reason code as it may be shown and logged. One that is not made of the code characters is not repeated at all (it could be a token or the request); one this client does not know is
+ *  cleaned like the core's words, and dropped when that changes it. */
+function codeOf(e: CoreError, clean: (words: string) => string): string {
+  try {
+    const code = String(e.code);
+    if (!/^[a-z0-9_]{1,40}$/i.test(code)) return 'unknown';
+    return Object.hasOwn(CORE_REASONS, code) || code === 'no_result' || clean(code) === code ? code : 'unknown';
+  } catch { return 'unknown'; }
+}
+/** The longest message of the core this client reads. The rest is cut off BEFORE the words are cleaned: a message of megabytes must not cost seconds. */
+export const CORE_MAX_WORDS = 4000;
+/** `clean` over at most `max` characters of a text of the core. A cut can go through a repeated token or text, and a part of one is not found by `clean`: a token is at most 256 characters,
+ *  so that many are dropped from the end of what was cleaned (unless it ends in a replacement, after which nothing of the cut can be left). */
+export function boundedClean(raw: string, max: number, clean: (words: string) => string): string {
+  if (raw.length <= max) return clean(raw);
+  if (clean('') === '<text>') return '<text>';   // the request's text is too long to be searched for: whatever the core says is replaced whole
+  let out = clean(raw.slice(0, max + 256));
+  if (!/<(text|token)>$/.test(out)) out = out.slice(0, -256);
+  return `${out.slice(0, max)}... (cut at ${max.toLocaleString('en-US')} of ${raw.length.toLocaleString('en-US')} characters)`;
 }
 function wordlessRefusal(what: string, code: string, e: CoreError): CoreRefusal {
   let kind = '', raw = '';
@@ -129,19 +150,19 @@ function wordlessRefusal(what: string, code: string, e: CoreError): CoreRefusal 
   try { raw = String(e.message ?? ''); } catch { /* not readable */ }
   const unknown = code !== 'uncertain' && (kind === 'uncertain' || kind === 'timeout' || /outcome is unknown/i.test(raw));
   const head = unknown ? `the desktop core could not say whether ${what} was done (${code})` : `the desktop core refused ${what} (${code})`;
-  return new CoreRefusal(`${code}: ${unknown ? CORE_UNKNOWN_OUTCOME : CORE_REASONS[code] ?? NOT_RETRYABLE} — ${head} ${CORE_WORDS_DROPPED}`, code);
+  return new CoreRefusal(`${code}: ${unknown ? CORE_UNKNOWN_OUTCOME : coreReason(code) ?? NOT_RETRYABLE} — ${head} ${CORE_WORDS_DROPPED}`, code);
 }
 function wordedRefusal(what: string, code: string, e: CoreError, clean: (words: string) => string): CoreRefusal {
   const raw = String(e.message ?? '').trim();
-  const msg = clean(raw);
+  const msg = boundedClean(raw, CORE_MAX_WORDS, clean);
   const kind = String(e.data?.kind ?? '').toLowerCase();
   const unknown = code !== 'uncertain' && (kind === 'uncertain' || kind === 'timeout' || /outcome is unknown/i.test(raw));
   const head = unknown ? `the desktop core could not say whether ${what} was done (${code})` : `the desktop core refused ${what} (${code})`;
   let tail = '';
-  if (code === 'needs_approval') tail = ` (approval ${String(e.data?.approval ?? '?')}: a person with the core's owner token decides; this backend cannot approve, and the call was not done. A caller token with a standing grant for this verb runs it without asking.)`;
+  if (code === 'needs_approval') tail = ` (approval ${boundedClean(String(e.data?.approval ?? '?'), 200, clean)}: a person with the core's owner token decides; this backend cannot approve, and the call was not done. A caller token with a standing grant for this verb runs it without asking.)`;
   else if (code === 'scope') tail = ' (the scopes of a token are chosen when it is made)';
   if (what === 'screenshot') return new CoreRefusal(`${head}: ${msg}${tail}`, code, e.data);
-  const say = unknown ? CORE_UNKNOWN_OUTCOME : CORE_REASONS[code] ?? NOT_RETRYABLE;
+  const say = unknown ? CORE_UNKNOWN_OUTCOME : coreReason(code) ?? NOT_RETRYABLE;
   return new CoreRefusal(`${code}: ${say} — ${head}: ${msg}${tail}`, code, e.data);
 }
 /** `ok: true` with nothing in it (a core that does not keep the protocol): neither done nor failed. */
@@ -173,7 +194,12 @@ function replaceFolded(s: string, needle: string, alone: boolean): string {
   }
   return res + s.slice(done);
 }
-/** Replaces the text a request carried wherever a message of the core repeats it: whole (raw or as JSON writes it, in any case), and pieces of 12 characters or more (a cut echo).
+/** A cut echo (a piece of the text, not the whole) is replaced from this many characters when it is the START or the END of the text: a core that cuts a message shows a prefix or a suffix. */
+export const SCRUB_MIN_END_PIECE = 6;
+/** A cut echo is replaced from this many characters wherever in the text it comes from. */
+export const SCRUB_MIN_PIECE = 12;
+/** Replaces the text a request carried wherever a message of the core repeats it, in any case: whole (raw or as JSON writes it), pieces of 12 characters or more from anywhere in it, and pieces of
+ *  6 to 11 characters that are its beginning or its end. Shorter pieces and short pieces from the middle stay: replacing them would take the core's own words apart.
  *  No regular expression is built from the text (a long one makes the constructor throw, with the text in the error). */
 export function scrubText(message: string, texts: readonly string[]): string {
   let out = message;
@@ -182,20 +208,27 @@ export function scrubText(message: string, texts: readonly string[]): string {
     if (t.length > SCRUB_MAX_TEXT) return '<text>';
     const forms = [...new Set([t, JSON.stringify(t).slice(1, -1), t.trim()])].filter(Boolean).sort((a, b) => b.length - a.length);
     // an echo in another case can have another length (U+0130, ß): those spellings are looked for too
-    const needles = [...new Set(forms.flatMap(f => [fold(f), fold(f.toLowerCase()), fold(f.toUpperCase())]))].sort((a, b) => b.length - a.length);
+    const spellings = (f: string) => [...new Set([fold(f), fold(f.toLowerCase()), fold(f.toUpperCase())])];
+    const needles = [...new Set(forms.flatMap(spellings))].sort((a, b) => b.length - a.length);
     // a very short text is replaced where it stands alone only, so that it does not take the core's words apart
     for (const n of needles) out = replaceFolded(out, n, n.length < 6);
-    const N = 12;
+    const N = SCRUB_MIN_PIECE;
     for (const f of forms) {
       if (f.length <= N) continue;
-      const grams = new Set<string>(); for (let i = 0; i + N <= f.length; i++) grams.add(f.slice(i, i + N));
+      const grams = new Set<string>(); for (const s of spellings(f)) for (let i = 0; i + N <= s.length; i++) grams.add(s.slice(i, i + N));
+      const hay = fold(out);   // the same places as in `out`
       let res = '', i = 0;
       while (i < out.length) {
-        if (!grams.has(out.slice(i, i + N))) { res += out[i++]; continue; }
-        let j = i + N; while (j < out.length && grams.has(out.slice(j - N + 1, j + 1))) j++;
+        if (!grams.has(hay.slice(i, i + N))) { res += out[i++]; continue; }
+        let j = i + N; while (j < out.length && grams.has(hay.slice(j - N + 1, j + 1))) j++;
         res += '<text>'; i = j;
       }
       out = res;
+    }
+    // the beginning and the end of the text, longest first, so that a cut echo is replaced in one piece
+    for (let len = N - 1; len >= SCRUB_MIN_END_PIECE; len--) {
+      const ends = new Set(forms.filter(f => f.length > len).flatMap(f => [f.slice(0, len), f.slice(-len)]).filter(p => p.trim()).flatMap(spellings));
+      for (const n of ends) out = replaceFolded(out, n, false);
     }
   }
   return out;
@@ -236,15 +269,31 @@ export const toStackWin = (w: CoreWindow, layers: boolean): StackWin => ({ id: l
 /** The `windows` text: id, title, frame, application; tab separated, one window a line. */
 export const windowsText = (r: CoreRoster): string => r.windows.map(w => `${localWindowId(w.id)}\t${clean(w.title)}\t${w.at[0]},${w.at[1]} ${w.size[0]}x${w.size[1]}\t${clean(w.app)}`).join('\n') || '(no visible windows)';
 
-export type CoreElement = { ref: string; id: string; role: string; name: string | null; value?: string | null; value_truncated?: boolean; value_chars?: number; hidden?: string; at?: [number, number]; size?: [number, number]; focused?: boolean };
+export type CoreElement = { ref: string; id: string; role: string; name: string | null; value?: string | null; value_truncated?: boolean; value_chars?: number; hidden?: string; at?: [number, number]; size?: [number, number]; focused?: boolean; states?: unknown };
+/** The core sends `states` as {enabled, checked, selected, expanded}, each true, false or null (a list of words is read too). -> bare lower-case words: what differs from an ordinary element.
+ *  Anything that is not a word is left out. A core that sends none gives no words, and every element counts as enabled. */
+function stateWords(raw: unknown): string[] {
+  let words: unknown[] = [];
+  if (Array.isArray(raw)) words = raw;
+  else if (raw && typeof raw === 'object') {
+    words = Object.entries(raw).map(([name, v]) => {
+      const k = name.toLowerCase();
+      if (k === 'enabled') return v === false ? 'disabled' : null;
+      if (v === true) return k;
+      return v === false && k === 'checked' ? 'unchecked' : v === false && k === 'expanded' ? 'collapsed' : null;
+    });
+  }
+  return words.filter((w): w is string => typeof w === 'string').map(w => w.toLowerCase()).filter(w => /^[a-z][a-z_-]{0,23}$/.test(w)).slice(0, 8);
+}
 /** A core element row -> the tool's row. A secure field has no value here (the core never sends it) and is marked as one. */
 export function coreAxEl(row: CoreElement, path: number[]): AxEl {
   const secure = typeof row.hidden === 'string';
   const [cx, cy] = row.at ?? [0, 0], [w, h] = row.size ?? [0, 0];
   const role = String(row.role ?? 'Unknown').replace(/^AX/, '');   // the model reads roles without the macOS prefix
   const cut = !secure && row.value_truncated === true && typeof row.value_chars === 'number' ? row.value_chars : 0;
+  const st = stateWords(row.states);
   return { p: path, ...(row.ref ? { ref: String(row.ref) } : {}), r: role, ...(secure ? { sr: 'SecureTextField' } : {}), t: String(row.name ?? ''), d: '', v: secure ? '' : String(row.value ?? ''), ...(cut ? { vc: cut } : {}),
-    x: cx - Math.floor(w / 2), y: cy - Math.floor(h / 2), w, h, e: true, ...(row.focused ? { f: true } : {}) };
+    x: cx - Math.floor(w / 2), y: cy - Math.floor(h / 2), w, h, e: !st.includes('disabled'), ...(row.focused || st.includes('focused') ? { f: true } : {}), ...(st.length ? { st } : {}) };
 }
 
 // ── keys ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -5,7 +5,7 @@ import {
   regionId,
   stateDelta,
   toDesktopState
-} from "./chunk-WVP2DYUT.js";
+} from "./chunk-DSMF4WN3.js";
 export {
   diffState,
   isDialogWin,

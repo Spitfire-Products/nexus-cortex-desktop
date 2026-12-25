@@ -13,7 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { DesktopBackend, TypeOpts } from '../backend.js';
 import type { AxEl, AxTree, DeskState, Pt, WindowStack } from '../observe.js';
-import { CORE_DEFAULT_TIMEOUT_MS, CORE_UNKNOWN_OUTCOME, NATIVE_CORE_PROTOCOL_VERSION, START_HINT, CoreRefusal, LineSplitter, captureRunOk, captureStepOk, captureTaskOk, coreAxEl, coreKeys, coreSocketForData, encodeCoreRequest, localWindowId, noResult, parseCoreReply, scrubText,
+import { CORE_DEFAULT_TIMEOUT_MS, CORE_UNKNOWN_OUTCOME, NATIVE_CORE_PROTOCOL_VERSION, START_HINT, CoreRefusal, LineSplitter, captureRunOk, captureStepOk, captureTaskOk, coreAxEl, coreKeys, coreSocketForData, encodeCoreRequest, localWindowId, noResult, parseCoreReply, scrubText, boundedClean, CORE_MAX_WORDS,
   pngFromBgrx, refusalOf, toDeskWin, toStackWin, windowsText, type CaptureIds, type CoreElement, type CoreOp, type CoreReply, type CoreRoster, type CoreWindow } from './native-core-protocol.js';
 
 export * from './native-core-protocol.js';
@@ -74,10 +74,33 @@ export function readCoreToken(file: string): string {
   } finally { fs.closeSync(fd); }
 }
 
+/** marks an error that came from reading a reply (after the request had gone out) */
+const unreadableReply = <E extends Error>(e: E): E => Object.assign(e, { unreadableReply: true });
 class Closed extends Error { constructor() { super('the desktop core closed the connection'); this.name = 'Closed'; } }
 /** The capture ids of one tool call. `step` is chosen at its first call to the core; `sent` = what went out; `bad` = the names of ids that were not sent because they are not well formed. */
 export type CaptureCall = { args: CaptureIds; wire?: Record<string, unknown>; sent: { run?: string; task_id?: string; step?: number }; bad: string[] };
 type Pending = { id: number; resolve: (r: CoreReply) => void; reject: (e: Error) => void };
+
+/** The core answered with data this client cannot read (a row that is not an object, a list that is no list). Said in words, never as an error of the JavaScript engine. */
+export const unreadableAnswer = (what: string) => new CoreRefusal(`no_result: the core's answer could not be read (${what}): the outcome is unknown; read again before repeating, do not retry blindly`, 'no_result');
+const isRecord = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
+const isPair = (v: unknown) => Array.isArray(v) && v.length >= 2 && v.every(n => typeof n === 'number');
+/** none of these fields is an object or a list (where a text or a number is expected, turning one into it throws or prints nonsense) */
+const scalars = (o: Record<string, any>, fields: string[]) => fields.every(f => o[f] === null || typeof o[f] !== 'object');
+function checkRoster(r: any): CoreRoster {
+  const good = Array.isArray(r?.windows) && Array.isArray(r?.displays) && scalars(r, ['front', 'count'])
+    && r.displays.every((d: unknown) => isRecord(d) && typeof d.w === 'number' && typeof d.h === 'number' && scalars(d, ['x', 'y']))
+    && r.windows.every((w: unknown) => isRecord(w) && typeof w.id === 'string' && typeof w.app === 'string' && (w.title === null || w.title === undefined || typeof w.title === 'string') && isPair(w.at) && isPair(w.size) && scalars(w, ['pid', 'layer']));
+  if (!good) throw unreadableAnswer('the window list');
+  return r as CoreRoster;
+}
+function readElement(row: unknown, path: number[], what: string): AxEl {
+  if (!isRecord(row) || (row.at != null && !isPair(row.at)) || (row.size != null && !isPair(row.size)) || !scalars(row, ['ref', 'id', 'role', 'name', 'value', 'hidden', 'value_truncated', 'value_chars', 'focused'])) throw unreadableAnswer(what);
+  try { return coreAxEl(row as CoreElement, path); } catch { throw unreadableAnswer(what); }
+}
+/** The core's reason codes that say a screen capture will not work on this connection: there is no capture side, or the token may not use it. */
+const NO_PICTURE = new Set(['no_platform', 'scope']);
+export type NoShots = { connects: number; code: string; words: string; /** a result has said so (once per connection) */ said: boolean };
 
 /** One connection to the core, one request at a time, a timeout per request, one reconnect when the connection was closed (a core ends an idle connection). An act is never sent twice. */
 export class NativeCoreClient {
@@ -90,6 +113,14 @@ export class NativeCoreClient {
   /** connections opened so far */
   connects = 0;
   constructor(readonly cfg: NativeCoreConfig, private env: Env = process.env) {}
+
+  private blind: NoShots | null = null;
+  /** the refusal, while the connection on which the core refused a screen capture is the current one: the automatic captures are then not asked for */
+  noShots(): NoShots | null { return this.blind && this.blind.connects === this.connects ? this.blind : null; }
+  noteCapture(refusal?: unknown): void {
+    if (refusal === undefined) { this.blind = null; return; }
+    if (refusal instanceof CoreRefusal && NO_PICTURE.has(refusal.code)) this.blind = { connects: this.connects, code: refusal.code, words: refusal.message.slice(0, 500), said: !!this.noShots()?.said };
+  }
 
   private calls = new AsyncLocalStorage<CaptureCall>();
   private steps = new Map<string, number>();   // the last step of each run
@@ -143,11 +174,11 @@ export class NativeCoreClient {
       sock.on('data', (d: Buffer) => {
         if (this.sock !== sock) return;
         let got: string[];
-        try { got = lines.push(d); } catch (e: any) { return this.drop(e); }
+        try { got = lines.push(d); } catch (e: any) { return this.drop(unreadableReply(e)); }
         for (const line of got) {
           const r = parseCoreReply(line);
-          if (!r) return this.drop(new Error('the desktop core sent a line that is not a reply of its protocol; the connection was closed'));
-          if (r.v !== NATIVE_CORE_PROTOCOL_VERSION) return this.drop(versionRefusal(r.v));
+          if (!r) return this.drop(unreadableReply(new Error('the desktop core sent a line that is not a reply of its protocol; the connection was closed')));
+          if (r.v !== NATIVE_CORE_PROTOCOL_VERSION) return this.drop(unreadableReply(versionRefusal(r.v)));
           const p = this.pending;
           if (p && (r.id === p.id || (r.id === null && !r.ok))) { this.pending = null; p.resolve(r); }   // id null + an error: about the connection (busy, too large)
         }
@@ -167,14 +198,15 @@ export class NativeCoreClient {
     });
   }
 
-  private async connect(ms: number): Promise<void> {
+  private async connect(ms: number, token: string): Promise<void> {
     await this.open(ms);
     const r = await this.exchange('hello', {}, undefined, ms);
     if (!r.ok) {
       const e = r.error; this.drop();
+      const clean = (w: string) => w.split(token).join('<token>');
       let words = ''; try { words = String(e.message); } catch { /* not readable: refusalOf says so */ }
-      if (/protocol version/i.test(words)) throw new CoreRefusal(`the desktop core refused the handshake: ${words}. This package speaks protocol version ${NATIVE_CORE_PROTOCOL_VERSION}: update one of them.`, 'version');
-      throw refusalOf('the connection', e);
+      if (/protocol version/i.test(words)) throw new CoreRefusal(`the desktop core refused the handshake: ${boundedClean(words, CORE_MAX_WORDS, clean)}. This package speaks protocol version ${NATIVE_CORE_PROTOCOL_VERSION}: update one of them.`, 'version');
+      throw refusalOf('the connection', e, clean);
     }
     if (!r.result) { this.drop(); throw new CoreRefusal('no_result: the core said ok to the handshake and gave no result; nothing else was sent', 'no_result'); }
     if (r.result.protocol !== NATIVE_CORE_PROTOCOL_VERSION) { this.drop(); throw versionRefusal(r.result?.protocol); }
@@ -194,10 +226,10 @@ export class NativeCoreClient {
       const unknown = o.act ? ` Whether ${o.what} was done is NOT known: read the screen again before repeating.` : '';
       const lost = (m: string) => new Error(o.act ? `uncertain: ${CORE_UNKNOWN_OUTCOME} — ${m}${unknown}` : m);
       try {
-        if (!this.sock) await this.connect(ms);
+        if (!this.sock) await this.connect(ms, token);
         else if (o.act) {   // before an act on a connection that has been open for a while: is it still there? (an act is not repeated, so find out first)
           try { const p = await this.exchange('hello', {}, undefined, ms); if (!p.ok) throw new Closed(); }
-          catch (e) { if (!(e instanceof Closed)) throw e; this.drop(); await this.connect(ms); }
+          catch (e) { if (!(e instanceof Closed)) throw e; this.drop(); await this.connect(ms, token); }
         }
       } catch (e: any) {
         if (e instanceof Closed) throw new Error(`the desktop core closed the connection; ${o.what} was not sent. ${START_HINT}`);
@@ -209,11 +241,12 @@ export class NativeCoreClient {
         try { reply = await this.exchange(op, args, token, ms); }
         catch (e) {
           if (!(e instanceof Closed) || o.act) throw e;
-          await this.connect(ms); reply = await this.exchange(op, args, token, ms);   // a read, once more on a new connection
+          await this.connect(ms, token); reply = await this.exchange(op, args, token, ms);   // a read, once more on a new connection
         }
       } catch (e: any) {
         if (e instanceof Closed) throw lost(`the desktop core closed the connection before it answered ${o.what}.`);
         if (e?.name === 'Timeout') throw lost(`${e.message} (${o.what}).`);
+        if (o.act && e?.unreadableReply) throw lost(`the answer to ${o.what} could not be read: ${e.message}.`);   // it was sent: it may have been done
         throw e;
       }
       if (!reply.ok) {
@@ -228,7 +261,7 @@ export class NativeCoreClient {
     const p = this.chain.then(run, run); this.chain = p.catch(() => undefined); return p;
   }
 }
-const versionRefusal = (v: unknown) => new CoreRefusal(`the desktop core speaks protocol version ${String(v).slice(0, 12)}; this package speaks version ${NATIVE_CORE_PROTOCOL_VERSION}. Nothing else was sent: update the core or the package.`, 'version');
+const versionRefusal = (v: unknown) => new CoreRefusal(`the desktop core speaks protocol version ${/^\d{1,6}$/.test(String(v)) || v === undefined ? String(v) : 'unknown'}; this package speaks version ${NATIVE_CORE_PROTOCOL_VERSION}. Nothing else was sent: update the core or the package.`, 'version');
 
 export interface NativeCoreOptions extends Partial<NativeCoreConfig> {
   env?: Env;
@@ -250,7 +283,7 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
   const name = `${mac ? 'macos' : 'x11'} native core`;
   const notAvailable = (what: string) => new Error(`${what} is not available on this backend (${name}): the desktop core does not offer it. Nothing was sent.`);
 
-  const roster = async (): Promise<CoreRoster> => (await client.call('roster', {}, { what: 'the window list' })).result as CoreRoster;
+  const roster = async (): Promise<CoreRoster> => checkRoster((await client.call('roster', {}, { what: 'the window list' })).result);
   const verb = async (v: string, args: Record<string, unknown>, o2: { act?: boolean; timeoutMs?: number } = {}): Promise<any> =>
     (await client.call('act', { verb: v, args }, { what: v, ...o2 })).result;
   const act = (v: string, args: Record<string, unknown>, timeoutMs?: number) => verb(v, args, { act: true, ...(timeoutMs ? { timeoutMs } : {}) });
@@ -270,7 +303,11 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
     name, gated: true, client,
     async size() { const d = (await roster()).displays; const m = d.find(x => x.x === 0 && x.y === 0) ?? d[0]; if (!m) throw new Error('the desktop core reports no display'); return { w: m.w, h: m.h }; },
     async capture(w, h, region) {
-      const c = await verb('screenshot', {}, { timeoutMs: Math.max(cfg.timeoutMs, 15_000) });
+      let c: any;
+      try { c = await verb('screenshot', {}, { timeoutMs: Math.max(cfg.timeoutMs, 15_000) }); }
+      catch (e) { client.noteCapture(e); throw e; }   // asked every time it is asked for here; desktop.ts looks at the note before an automatic picture
+      client.noteCapture();
+      if (!scalars(c, ['data_b64url', 'format', 'width', 'height'])) throw unreadableAnswer('the screen capture');
       const bytes = Buffer.from(String(c.data_b64url ?? ''), 'base64url');
       if (c.format === 'raw_bgrx') return pngFromBgrx(bytes, Number(c.width), Number(c.height), w, h, region);
       if (c.format === 'png' && !region && c.width === w && c.height === h) return bytes;
@@ -316,28 +353,82 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
   // The element tree: the core reads one on macOS only (on Linux it has none, so the tool lists windows, as with the X11 backend).
   if (mac) {
     let scan: { n: number; stateId: string; refs: string[]; els: AxEl[] } | null = null; let scans = 0;
+    // TWO WINDOWS THAT BOTH MATCH (same application, same title; a sheet, which is its own window): none is chosen silently. They are listed with a number, and `window: <number>` reads one.
+    // A NUMBER NEVER MEANS A PLACE IN THE PRESENT ORDER. It picks only from a list that was returned to the caller for the same application (the applications the request's name matches, not its
+    // spelling), by the id that list gave the number. The lists live as long as this client: a reconnect keeps them (a core closes an idle connection after a while, a caller often takes longer),
+    // a restart does not. What makes a pick safe is the window itself: its id is in the roster, of the same application (name and process) and with the same title as listed. Otherwise, or with no
+    // list: nothing is scanned and a fresh list is returned.
+    type Listed = { id: string; app: string; pid: number | null; title: string; name: string };
+    const held = new Map<string, { title: string; entries: Listed[] }>();   // one list per application ('' = a list asked by title alone)
+    const matching = (r: CoreRoster, a: string, t: string): CoreWindow[] => {
+      const rows = r.windows.filter(w => !w.own && (!t || (w.title ?? '').toLowerCase().includes(t)));
+      if (!a) return rows;
+      const exact = rows.filter(w => w.app.toLowerCase() === a);
+      return exact.length ? exact : rows.filter(w => w.app.toLowerCase().includes(a));
+    };
+    const appKey = (r: CoreRoster, a: string) => (a ? [...new Set(matching(r, a, '').map(w => w.app.toLowerCase()))].sort().join('\n') : '');
+    const frame = (w: CoreWindow) => `${int(w.size[0])}x${int(w.size[1])} at ${int(w.at[0])},${int(w.at[1])}`;
+    const named = (w: CoreWindow) => `${w.title ? JSON.stringify(w.title.replace(/[\u0000-\u001f]+/g, ' ').slice(0, 60)) : '(untitled)'} ${frame(w)}`;
+    /** the refusal that lists windows: what it returns is what a number picks from afterwards */
+    const listing = (lead: string, key: string, title: string, ws: CoreWindow[]) => {
+      held.set(key, { title, entries: ws.map(w => ({ id: w.id, app: w.app, pid: w.pid ?? null, title: w.title ?? '', name: named(w) })) });
+      const several = new Set(ws.map(x => x.app)).size > 1;
+      const rows = ws.map((w, i) => `#${i + 1} ${named(w)}${w.minimized ? ' (minimised)' : ''}${several ? ` [${w.app.slice(0, 40)}]` : ''}`).join(', ');
+      const range = ws.length === 1 ? '1' : ws.length === 2 ? '1 or 2' : `1 to ${ws.length}`;
+      return new CoreRefusal(`${lead}${ws.length} window${ws.length === 1 ? ' matches' : 's match'}: ${rows} (pass window: ${range}). Nothing was scanned: keep the same app and pass window: <number>`, 'ambiguous_window');
+    };
+    /** the window a request names; null = it names none (the core reads the front window) */
+    const pickWindow = async (q: { app?: string; window?: string | number }): Promise<{ w: CoreWindow; pick?: string } | null> => {
+      const given = q.window ?? '';
+      if (!q.app && given === '') return null;
+      const r = await roster(), a = (q.app ?? '').toLowerCase(), t = String(given).toLowerCase();
+      const none = () => new Error(`no window matches ${JSON.stringify(q.app ?? '')} ${JSON.stringify(String(given))} (the desktop core's window list)`);
+      if (a && !matching(r, a, '').length) throw none();
+      const key = appKey(r, a), list = held.get(key);
+      // a number is a pick; so is a string of digits that the held list has a number for, or that no window title holds
+      const byNumber = typeof given === 'number' || (/^\d{1,3}$/.test(given) && (!!list && Number(given) >= 1 && Number(given) <= list.entries.length || !matching(r, a, t).length));
+      if (!byNumber) {
+        const hits = matching(r, a, t);
+        if (!hits.length) throw none();
+        if (hits.length > 1) throw listing('', key, t, hits);
+        return { w: hits[0] };
+      }
+      const n = Number(given), title = list?.title ?? '';
+      /** nothing is read: the windows as they are now, listed again */
+      const again = (lead: string) => { const now = matching(r, a, title); const ws = now.length ? now : matching(r, a, ''); return ws.length ? listing(lead, key, now.length ? title : '', ws) : none(); };
+      if (!list) {
+        if (!a) throw new Error('no window list is held for this request (window: <number> picks from the list a scan returned): scan with app (or a window title) first. Nothing was scanned.');
+        throw again(`no window list is held for ${JSON.stringify(q.app)}: here it is. `);
+      }
+      const entry = list.entries[n - 1];
+      if (!entry) throw again(`there is no window ${n} in that list; the windows now: `);
+      const w = r.windows.find(x => !x.own && x.id === entry.id);
+      const changed = !w ? 'it is gone' : w.app !== entry.app || (w.pid ?? null) !== entry.pid ? 'it belongs to another application now' : (w.title ?? '') !== entry.title ? 'it has another title now' : '';
+      if (!w || changed) throw again(`the listed window #${n} has changed: ${changed} (it was ${entry.name}); the windows now: `);
+      return { w, pick: `window #${n} of ${list.entries.length} listed: ${named(w)}` };
+    };
     b.axScan = async (q): Promise<AxTree> => {
       const t0 = Date.now();
-      let container: string | undefined;
-      if (q.app || q.window) {
-        const r = await roster(), a = (q.app ?? '').toLowerCase(), t = (q.window ?? '').toLowerCase();
-        const fits = (w: CoreWindow) => !w.own && (!t || (w.title ?? '').toLowerCase().includes(t));
-        const hit = r.windows.find(w => fits(w) && (!a || w.app.toLowerCase() === a)) ?? r.windows.find(w => fits(w) && !!a && w.app.toLowerCase().includes(a));
-        if (!hit) throw new Error(`no window matches ${JSON.stringify(q.app ?? '')} ${JSON.stringify(q.window ?? '')} (the desktop core's window list)`);
-        container = hit.id;
-      }
+      const hit = await pickWindow(q);
       const limit = Math.max(1, Math.min(2000, int(q.max ?? 250)));
-      const s = (await client.call('tree', { limit, ...(container ? { container } : {}) }, { what: 'the element scan', timeoutMs: Math.max(cfg.timeoutMs, q.budget_ms ?? 0) })).result;
-      const n = ++scans; const rows = (s.rows ?? []) as CoreElement[];
-      const els = rows.map((row, i) => coreAxEl(row, [n, i]));
-      scan = { n, stateId: String(s.state_id), refs: rows.map(x => x.ref), els };
-      return { app: String(s.app ?? ''), window: String(s.title ?? ''), els, truncated: Number(s.more) > 0, ms: Date.now() - t0 };
+      const s = (await client.call('tree', { limit, ...(hit ? { container: hit.w.id } : {}) }, { what: 'the element scan', timeoutMs: Math.max(cfg.timeoutMs, q.budget_ms ?? 0) })).result;
+      const n = ++scans; const rows = s.rows === undefined ? [] : s.rows;
+      if (!Array.isArray(rows) || !scalars(s, ['state_id', 'app', 'title', 'more'])) throw unreadableAnswer('the element scan');
+      const els = rows.map((row, i) => readElement(row, [n, i], 'the element scan'));
+      const stateId = String(s.state_id), app = String(s.app ?? ''), title = String(s.title ?? '');
+      scan = { n, stateId, refs: rows.map((x: CoreElement) => x.ref), els };
+      return { app, window: title, els, ...(hit?.pick ? { pick: hit.pick, wid: localWindowId(hit.w.id) } : {}), truncated: Number(s.more) > 0, ms: Date.now() - t0 };
     };
     b.axAct = async (q) => {
       const s = scan, [n, i] = q.path ?? [];
       if (!s || n !== s.n || !s.refs[i]) throw new CoreRefusal('stale: that element is not from the current scan of the desktop core; scan again. Nothing was sent.', 'stale');
+      if (q.act !== 'get' && !s.els[i].e) throw new CoreRefusal('disabled: the element is disabled; scan again or choose another', 'disabled');
       const at = { ref: s.refs[i], state_id: s.stateId };
-      const read = async () => coreAxEl(await verb('grab', at) as CoreElement, q.path);
+      const read = async () => {
+        const row = await verb('grab', at), el = readElement(row, q.path, 'the element');
+        // a core that gives states on scan rows only: the read keeps the scan's
+        return (row as CoreElement).states === undefined && s.els[i].st ? { ...el, st: s.els[i].st, e: s.els[i].e } : el;
+      };
       if (q.act === 'get') return { ...(await read()), ok: true };
       if (q.act === 'press') { const r = await act('click', at); return { ...s.els[i], ok: true, note: r?.via === 'element' ? 'element action' : 'synthetic click' }; }
       // `set` empties the element first; `insert` does not: the text goes in at the caret (the core uses the element's own insert action where it has one)

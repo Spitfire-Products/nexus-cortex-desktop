@@ -260,6 +260,32 @@ has no pointer read, so the failsafe reads the pointer position with the platfor
 **Text is sent as text.** Use `type` (or `type_via:"paste"`) for text. `key` is for real keys (Return, Tab, arrows, `ctrl+s`, one character such as `y`): two or more printable characters in one
 `key` call are refused with a sentence that names `type`, and nothing is sent. The audit log records a single printable character as `char`.
 
+**An element action needs no front window.** `set_value {ref}` and `type {ref}` go through the element's own action in the core (as `press {ref}` does), so the front-window guard of this package is not applied to
+them: the core decides, with its own refusals. A condition you state (`expect_front`, `app`, `window`) is still checked. `type {ref, text}` puts the text in at the element's caret and clears nothing;
+it cannot press Return (`press_enter` is refused with it), and `type_via` / `char_delay_ms` are not used. Everything without a ref (typing, `key`, clicks at a point, `label` instead of a ref) keeps the guard.
+
+**Two windows that both match.** When several windows match a scan's `app` and `window` title (two panels with the same title; a sheet, which is listed as its own untitled window), nothing is scanned:
+the refusal lists them (`#1 "title" 600x400 at 100,100, #2 (untitled) 300x120 at ...`), and `window: 2` with the same `app` reads that one; the scan's result says which window it read, by its listed number,
+title and frame. A number never means a place in the present order: it picks only from a list that was returned to you for the same application (the applications the name matches, not its spelling), by
+the window the list gave that number, also after windows were reordered, moved, opened or closed. One list is kept per application, until that application is listed again; a reconnect keeps the list; a restart does not. With no such list (a restart,
+a name that matches other applications, or `app` left out) nothing is scanned and the windows are listed again; so also when the listed window is gone, belongs to another application or has another title. A string of digits is a number when the held list has
+it, or when no window title holds those digits (with the NexusSense verbs: `container: "App/2"`).
+
+**What the element is doing.** When the core sends `states` on a scan row (`enabled`, `checked`, `selected`, `expanded`), what differs from an ordinary element is shown after the role (`Button disabled`, `Row selected`, `CheckBox unchecked`, `collapsed`). `press`, `set_value` and `type` on an element the core calls
+disabled are refused before anything is sent: `disabled: the element is disabled; scan again or choose another`. A core that sends no `states` gives rows that all count as enabled.
+
+**Unknown arguments** are named in the result (`unknown argument "enter" was IGNORED`; a known other spelling such as `pressEnter` or `submit` is taken as `press_enter`, and that is said). This holds for every
+backend and with zod 3 or 4: before 0.16.2 the MCP server dropped them without a word when zod 4 was installed.
+
+**No pictures.** After the core refused a screen capture with `no_platform` or `scope`, the automatic screenshot after an action is not asked for again on that connection; the first result without one
+says so (`this core takes no screenshots (...): results carry no picture; scan to see the state`) and later ones on that connection do not repeat it. The action itself waits `settle_ms`, or 300 ms. `focus_window` and `launch`
+still record the front window for the guard, as they do with `screenshot:false`. The `screenshot`,
+`zoom` and `shot` actions still ask every time and return the core's words.
+
+**A click by ref and `insert` in a script.** A click by ref answers with the element (`left_click on Button "Save" [e1]`). With this backend a `run` script also accepts `click e1` (`dclick`, `tclick`,
+`rclick`) and `insert e2 -- TEXT` (or `insert ROLE "LABEL" -- TEXT`), the script form of `set_value insert:true`. A script step whose outcome is unknown (`no_result`, `uncertain`) is labelled `UNKNOWN`,
+not `FAILED`: its line starts with the reason code, the script stops there, and you read again before repeating.
+
 **One name for an element.** `scan` names each element by the ref the core gave it (`e1`, `e2`, ...); `press`, `grab`, `set_value` and clicks take that ref, and every result uses it. A ref holds until the
 next scan. Roles are written without the `AX` prefix (`Button`, `TextField`, `SecureTextField`). A value the core cut says so: `value cut at 500 of N characters`.
 
@@ -280,7 +306,10 @@ A value of the wrong form is not sent and the result says so in one line. No des
 **What a refusal looks like.** The core's reason code comes first, then one sentence, then the core's own words: `stale: the window or element changed since the scan: scan again — the desktop core refused
 click (stale): ...`. When the core cannot say whether an act happened (a lost answer, an unknown outcome) the sentence is "the outcome is UNKNOWN: read again before repeating, do not retry blindly". A reply that says ok and holds no result is
 `no_result`: the outcome is unknown. Screen capture refusals are passed on as the core words them. A core message that repeats the request has the typed text replaced by `<text>` before it is returned or
-logged, and the audit log keeps the reason code, not the message.
+logged, and the audit log keeps the reason code, not the message. A repeated text is replaced whole, in pieces of 12 characters or more, and in pieces of 6 to 11 characters that are its beginning or its
+end (a cut message), in any letter case; pieces under 6 characters, and pieces under 12 from the middle of the text, stay, because replacing them would take the core's words apart. The other strings a
+refusal carries (an approval id) are cleaned the same way, a reason code that is not one is shown as `unknown`, and a message over 4,000 characters is cut. Data that cannot be read (a row that is not
+an object, a list that is no list) is `no_result`, "the core's answer could not be read".
 
 | Code | Sentence |
 |---|---|
@@ -332,7 +361,7 @@ refused after `hello`, before the token is sent.
 
 **What the core must offer, and what is not there yet** (the capability table of this backend is `NATIVE_CORE_CAPABILITIES`, export `./native-core`):
 
-- Scopes: `observe` for windows and elements, `capture` for screenshots (without it an action is done and the result says there is no screenshot), `act.pointer` / `act.keys` / `act.window` /
+- Scopes: `observe` for windows and elements, `capture` for screenshots (without it an action is done and the first result says there are no screenshots), `act.pointer` / `act.keys` / `act.window` /
   `act.launch` for acting, `act.coords` for clicks at coordinates, each with a standing grant: this backend does not handle approvals.
 - **Linux (X11):** window list, state and screen capture only. The core has no act side on Linux (every act is refused `no_act_side`) and reads no element tree (`scan` lists windows).
 - **macOS:** window list and element tree (untested with this backend on a real Mac). A default build of the core has no act side and no screen capture, so most of the `desktop` tool cannot work
@@ -844,11 +873,17 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 - `expect_front=<regex>`: the front window must match; `app=` / `window=`: it must contain them (`focus_first:true` focuses it first); `set_value`: the scanned app must be in front. Otherwise the call is refused and the front window is named.
 - no target: the front window must be the one the last screenshot, `focus_window` or `launch` recorded. With nothing recorded the call is REFUSED, naming the front window (`allow_front_change:true` is the explicit override).
 - inside `run`: `expect_front` is checked at every typing step; a typing step before the script's own first click / focus / launch / menu / hotkey is guarded like a single call; after one it is trusted. `cmd` / `ctrl` / `alt` / `win` key combos are exempt (they reach apps and switchers on purpose).
+- on the native core backend, `set_value` and `type` with a `ref` are element actions and are not held to the front window (see "The native core backend").
 - a backend that cannot read the front window cannot verify, so it proceeds as before. `NEXUS_BROWSER_DESKTOP_TYPE_GUARD=0` turns the guard off.
 - **`app=` alone names the APP, not a window** (rc7 finding). With `app: "TextEdit"` the guard only checks that the front window's name contains "TextEdit"; it does not compare the window with the last screenshot, so text typed with `app` alone goes into whichever TextEdit window is in front, an "Untitled" window the app made at launch included (the Mac field check typed into one in the rc6 run). When more than one window of the app can exist, name the window (`window=`, `focus_first:true`) or pass `expect_front` with the document's title. The Mac field check now does this itself: before every action that sends input it READS the front window's title through the Accessibility scan (a read: the runaway guard does not count it) and, only when that is not the scratch file, calls `focus_window` once, reads again and refuses, sending nothing, if it still is not (at most 3 refocuses per item, printed per item); its cold-process item also tries `app` + `window: "Untitled"` and `expect_front: "Untitled"` and expects both to be refused.
 
 ## Changes
 
+- **0.16.2** — the native core backend only (experimental, off by default), from its first run on a Mac: `set_value` / `type` with a ref need no front window; after `no_platform` / `scope` the after-action
+  screenshot is no longer asked for and that is said once; windows that both match a scan are listed and `window: <number>` picks one; element `states` are shown and a disabled element is refused; a click by
+  ref names the element; `run` scripts accept `click e1` and `insert e2 -- TEXT` and label an unknown outcome `UNKNOWN`; cut echoes of typed text of 6 to 11 characters at its start or end are replaced; a
+  core's approval id, reason code, over-long message and unreadable rows are handled; an unreadable answer to an act is an unknown outcome. With the backend off: the `window` argument also accepts a number,
+  and the MCP server no longer drops unknown arguments without a word when zod 4 is installed.
 - **0.16.1** — the native core backend (experimental, off by default): capture ids on `tree` and `act` requests (`run`, `task_id`, `step`; never a task description); a cut value says where it was cut;
   `set_value insert:true`; text is not sent as key presses (`key` refuses two or more printable characters); roles without `AX` and elements named by their ref; every refusal starts with the core's reason code and a
   sentence; `ok` with no result is reported as unknown; typed text a core repeats is replaced by `<text>` in results and in the audit log. All backends: on Linux (X11) `launch` of a program that is not installed

@@ -4,13 +4,15 @@ import {
   nativeCoreBackend,
   nativeCoreLever,
   readCoreToken,
-  resolveNativeCoreConfig
-} from "./chunk-JV3E2ROX.js";
+  resolveNativeCoreConfig,
+  unreadableAnswer
+} from "./chunk-VVHBL2FS.js";
 import {
   CORE_DEFAULT_TIMEOUT_MS,
   CORE_MAX_REPLY,
   CORE_MAX_REQUEST,
   CORE_MAX_SOCKET_PATH,
+  CORE_MAX_WORDS,
   CORE_REASONS,
   CORE_UNKNOWN_OUTCOME,
   CORE_WORDS_DROPPED,
@@ -19,13 +21,17 @@ import {
   NATIVE_CORE_CAPABILITIES,
   NATIVE_CORE_PROTOCOL_VERSION,
   SCRUB_MAX_TEXT,
+  SCRUB_MIN_END_PIECE,
+  SCRUB_MIN_PIECE,
   START_HINT,
+  boundedClean,
   captureRunOk,
   captureStepOk,
   captureTaskOk,
   coreAxEl,
   coreKey,
   coreKeys,
+  coreReason,
   coreSocketForData,
   encodeCoreRequest,
   fnv1a64,
@@ -39,12 +45,13 @@ import {
   toDeskWin,
   toStackWin,
   windowsText
-} from "./chunk-IC4SPJBZ.js";
+} from "./chunk-VN7ZNZIH.js";
 export {
   CORE_DEFAULT_TIMEOUT_MS,
   CORE_MAX_REPLY,
   CORE_MAX_REQUEST,
   CORE_MAX_SOCKET_PATH,
+  CORE_MAX_WORDS,
   CORE_REASONS,
   CORE_UNKNOWN_OUTCOME,
   CORE_WORDS_DROPPED,
@@ -54,7 +61,10 @@ export {
   NATIVE_CORE_PROTOCOL_VERSION,
   NativeCoreClient,
   SCRUB_MAX_TEXT,
+  SCRUB_MIN_END_PIECE,
+  SCRUB_MIN_PIECE,
   START_HINT,
+  boundedClean,
   captureRunOk,
   captureStepOk,
   captureTaskOk,
@@ -62,6 +72,7 @@ export {
   coreAxEl,
   coreKey,
   coreKeys,
+  coreReason,
   coreSocketForData,
   encodeCoreRequest,
   fnv1a64,
@@ -78,6 +89,7 @@ export {
   scrubText,
   toDeskWin,
   toStackWin,
+  unreadableAnswer,
   windowsText
 };
 //# sourceMappingURL=native-core.js.map

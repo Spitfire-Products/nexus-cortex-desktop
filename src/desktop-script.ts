@@ -197,7 +197,7 @@ const targetOf = (words: string[], line: number, what: string): { ref?: string; 
   throw new Error(`line ${line}: ${what} needs a ref (e12) or ROLE "LABEL"`);
 };
 /** Parse ONE already-substituted line into a step (null for blank/comment). */
-export function parseLine(raw: string, line: number): ScriptStep | null {
+export function parseLine(raw: string, line: number, opts: { /** native core backend: `click e3` and `insert e3 -- TEXT` are accepted */ core?: boolean } = {}): ScriptStep | null {
   const src = raw.replace(/^\s+|\s+$/g, '');
   if (!src || src.startsWith('#')) return null;
   const sp = src.indexOf(' ');
@@ -223,7 +223,11 @@ export function parseLine(raw: string, line: number): ScriptStep | null {
       const tx = rest.startsWith('-- ') ? rest.slice(3) : rest; if (!tx) throw new Error(`line ${line}: type needs text`); return A({ action: 'type', text: unquote(tx) }); }
     case 'paste': { const tx = rest.startsWith('-- ') ? rest.slice(3) : rest; if (!tx) throw new Error(`line ${line}: paste needs text`); return A({ action: 'type', text: unquote(tx), type_via: 'paste' }); }
     case 'click': case 'dclick': case 'tclick': case 'rclick':
-      return A({ action: ({ click: 'left_click', dclick: 'double_click', tclick: 'triple_click', rclick: 'right_click' } as any)[verb], coordinate: XY(words[0], line) });
+      return A({ action: ({ click: 'left_click', dclick: 'double_click', tclick: 'triple_click', rclick: 'right_click' } as any)[verb], ...(opts.core && words.length === 1 && /^e\d+$/.test(words[0]) ? { ref: words[0] } : { coordinate: XY(words[0], line) }) });
+    case 'insert': {
+      if (!opts.core) break;   // an unknown command everywhere else
+      const sep = rest.indexOf(' -- '); if (sep < 0) throw new Error(`line ${line}: insert REF | ROLE "LABEL" -- TEXT`);
+      const t = targetOf(tokens(rest.slice(0, sep)), line, 'insert'); return A({ action: 'set_value', ...t, text: unquote(rest.slice(sep + 4)), insert: true }); }
     case 'move': return A({ action: 'mouse_move', coordinate: XY(words[0], line) });
     case 'drag': return A({ action: 'left_click_drag', start_coordinate: XY(words[0], line), coordinate: XY(words[1], line) });
     case 'scroll': {
@@ -316,6 +320,7 @@ export type ValidateOptions = {
   apps?: string[];                                                     // the launch allow-list
   screen?: { width: number; height: number };                         // screenshot-pixel space
   elements?: boolean;                                                  // 0.14: can this backend read the accessibility tree (scan / press / set_value / element conditions)?
+  core?: boolean;                                                      // native core backend: its two extra line forms
 };
 export type ValidateReport = { ok: boolean; steps: number; issues: ValidateIssue[]; menusChecked: boolean };
 
@@ -361,7 +366,7 @@ export function validateScript(src: string, o: ValidateOptions): ValidateReport 
       for (const n of new Set(missing)) add(ln, 'error', `variable \${${n}} is not set`, defined.size ? `known: ${[...defined].join(', ')}` : 'pass it in vars, or set it on an earlier line');
       let st: ScriptStep | null = null, perr = '';
       for (const ph of ['0', '0,0']) {
-        try { st = parseLine(raw.replace(/\$\{([A-Za-z_]\w*)\}/g, (_x, n) => defined.has(n) ? (vars[n] ?? ph) : ph), ln); perr = ''; break; }
+        try { st = parseLine(raw.replace(/\$\{([A-Za-z_]\w*)\}/g, (_x, n) => defined.has(n) ? (vars[n] ?? ph) : ph), ln, { core: o.core }); perr = ''; break; }
         catch (e: any) { perr = String(e?.message ?? e).replace(/^line \d+: /, ''); }
       }
       if (perr) { add(ln, 'error', perr); return; }

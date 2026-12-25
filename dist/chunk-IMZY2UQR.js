@@ -1,11 +1,11 @@
 import {
   toRequest
-} from "./chunk-BQPZAF37.js";
+} from "./chunk-TK6Q77J4.js";
 import {
   MACRO_NAME,
   parseLine,
   substitute
-} from "./chunk-OEKL233X.js";
+} from "./chunk-X4BAL5BW.js";
 import {
   describeWindowProblems,
   isWindowNoteLine,
@@ -38,7 +38,7 @@ function compileProgram(src, o = {}) {
       };
       let st;
       try {
-        st = parseLine(substitute(lines[i], vars, ln), ln);
+        st = parseLine(substitute(lines[i], vars, ln), ln, { core: o.core });
       } catch (e) {
         fail(String(e?.message ?? e).replace(/^line \d+: /, ""));
         continue;
@@ -272,7 +272,7 @@ async function runProgram(p, io, opts = {}) {
         res.ms = io.now() - ts;
       } catch (e) {
         res.ms = io.now() - ts;
-        res.status = e instanceof StepFailure ? e.status : "failed";
+        res.status = e instanceof StepFailure ? e.status : e?.unknownOutcome ? "unknown" : "failed";
         res.note = String(e?.message ?? e).slice(0, 300);
         res.__s = s;
         throw e;
@@ -283,7 +283,7 @@ async function runProgram(p, io, opts = {}) {
     await runBlock(p.steps);
     rep.ok = true;
   } catch (e) {
-    const failed = [...rep.steps].reverse().find((r) => r.status === "failed" || r.status === "timeout");
+    const failed = [...rep.steps].reverse().find((r) => r.status === "failed" || r.status === "timeout" || r.status === "unknown");
     if (failed) {
       const s = failed.__s;
       delete failed.__s;
@@ -316,4 +316,4 @@ export {
   windowMatch,
   runProgram
 };
-//# sourceMappingURL=chunk-LWX3WYAI.js.map
+//# sourceMappingURL=chunk-IMZY2UQR.js.map

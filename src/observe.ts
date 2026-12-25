@@ -4,8 +4,8 @@
 // referenced by its HASH (a short string); the pixels are fetched separately when somebody needs to look.
 
 /** Accessibility element: path = child indices from the window; x,y,w,h in SCREEN POINTS (macOS) / physical pixels (Windows, see windows-protocol.ts). */
-export type AxEl = { p: number[]; r: string; sr?: string; t: string; d: string; v: string; x: number; y: number; w: number; h: number; e: boolean; f?: boolean; n?: number; help?: string; /** the backend's own name for the element (native core: the ref its scan gave) */ ref?: string; /** set when `v` is a cut value: how many characters the whole value has */ vc?: number };
-export type AxTree = { app: string; window: string; els: AxEl[]; truncated?: boolean; timed_out?: boolean; ms?: number; events?: number; batched?: number; abatched?: number; batch?: boolean | null; diag?: { children: number; ms: number; attr_ms: Record<string, number> } | null };
+export type AxEl = { p: number[]; r: string; sr?: string; t: string; d: string; v: string; x: number; y: number; w: number; h: number; e: boolean; f?: boolean; n?: number; help?: string; /** the backend's own name for the element (native core: the ref its scan gave) */ ref?: string; /** set when `v` is a cut value: how many characters the whole value has */ vc?: number; /** native core: the states the core sent for the element (disabled, selected, expanded ...) */ st?: string[] };
+export type AxTree = { app: string; window: string; els: AxEl[]; /** native core: which window was read, set when more than one matched the request */ pick?: string; /** native core: that window's id */ wid?: string; truncated?: boolean; timed_out?: boolean; ms?: number; events?: number; batched?: number; abatched?: number; batch?: boolean | null; diag?: { children: number; ms: number; attr_ms: Record<string, number> } | null };
 
 // ── 0.6: desktop CONTEXT + EVENTS. A backend's state() is a cheap snapshot (front app/window, every window, running apps, the focused element's
 //    role/title + value LENGTH/HASH — never its text); the watcher diffs consecutive snapshots into typed events.
