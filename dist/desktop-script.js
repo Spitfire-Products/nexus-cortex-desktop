@@ -15,7 +15,8 @@ import {
   tokens,
   unquote,
   validateScript
-} from "./chunk-X4BAL5BW.js";
+} from "./chunk-Z3QIS36H.js";
+import "./chunk-DAFMYE6V.js";
 export {
   HOTKEYS,
   MACRO_NAME,

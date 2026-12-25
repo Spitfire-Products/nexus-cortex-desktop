@@ -1,3 +1,7 @@
+import {
+  own
+} from "./chunk-DAFMYE6V.js";
+
 // src/permissions.ts
 import fs from "node:fs";
 import path from "node:path";
@@ -91,7 +95,7 @@ function automationTargetsFromSource(src) {
 var APP_ALIASES = { "system events": SYSTEM_EVENTS, "systemevents": SYSTEM_EVENTS, finder: "Finder", iterm: "iTerm2", iterm2: "iTerm2", "iterm.app": "iTerm2", terminal: "Terminal", "terminal.app": "Terminal" };
 function canonicalAppName(n) {
   const t = n.trim().replace(/\.app$/i, "");
-  return APP_ALIASES[t.toLowerCase()] ?? APP_ALIASES[`${t.toLowerCase()}.app`] ?? t;
+  return own(APP_ALIASES, t.toLowerCase()) ?? own(APP_ALIASES, `${t.toLowerCase()}.app`) ?? t;
 }
 var KNOWN_BUNDLE_IDS = {
   "System Events": "com.apple.systemevents",
@@ -188,7 +192,7 @@ function parseProbeOutput(stdout, names) {
   const automation = {};
   const detail = {};
   for (const n of names) {
-    const m = mapAutomationStatus(j?.automation?.[n]);
+    const m = mapAutomationStatus(own(j?.automation ?? {}, n));
     automation[n] = m.state;
     if (m.detail) detail[n] = m.detail;
   }
@@ -217,7 +221,7 @@ var defaultExec = (cmd, args, o) => new Promise((resolve) => {
 });
 function macProbe(exec = defaultExec) {
   return async (names) => {
-    const ts = names.map((n) => ({ name: n, ...KNOWN_BUNDLE_IDS[n] ? { bundle: KNOWN_BUNDLE_IDS[n] } : {} }));
+    const ts = names.map((n) => ({ name: n, ...own(KNOWN_BUNDLE_IDS, n) ? { bundle: own(KNOWN_BUNDLE_IDS, n) } : {} }));
     const r = await exec("osascript", ["-l", "JavaScript", "-e", PROBE_JXA, JSON.stringify(ts)], { timeoutMs: 1e4 });
     if (r.code !== 0) return { accessibility: "unknown", screen_recording: "unknown", automation: Object.fromEntries(names.map((n) => [n, "unknown"])), error: (r.stderr.trim().split("\n").pop() ?? `osascript exit ${r.code}`).slice(0, 200), at: Date.now() };
     return parseProbeOutput(r.stdout, names);
@@ -295,7 +299,7 @@ function createPermissionPolicy(o) {
       const rec = readRecord(o.home);
       const sameHost = !rec.host || !host.bundle_id || rec.host === host.bundle_id;
       for (const r of stale) {
-        const raw = r.kind === "accessibility" ? res.accessibility : r.kind === "screen_recording" ? res.screen_recording : r.kind === "automation" ? res.automation[r.target] ?? "unknown" : "granted";
+        const raw = r.kind === "accessibility" ? res.accessibility : r.kind === "screen_recording" ? res.screen_recording : r.kind === "automation" ? own(res.automation, r.target) ?? "unknown" : "granted";
         const state = raw === "unknown" && sameHost && rec.recorded[permKey(r)] ? "granted" : raw;
         cache.set(permKey(r), { state, at: now() });
       }
@@ -327,7 +331,7 @@ function createPermissionPolicy(o) {
       const out = { ...raw };
       for (const k of Object.keys(raw)) {
         const f = raw[k];
-        const reqs = BACKEND_CALL_REQS[k];
+        const reqs = own(BACKEND_CALL_REQS, k);
         if (typeof f !== "function" || !reqs) continue;
         out[k] = async (...args) => {
           const r = reqs(args);
@@ -365,11 +369,11 @@ async function collectStatus(o) {
       id: `automation:${t}`,
       kind: "automation",
       target: t,
-      state: res.automation[t] ?? "unknown",
+      state: own(res.automation, t) ?? "unknown",
       label: `Automation: ${t}`,
       allows: PERM_ALLOWS.automation,
-      needed_for: NEEDED_FOR[`automation:${t}`] ?? ["osa scripts / AppleScript fallbacks that talk to this app"],
-      ...res.detail?.[t] ? { note: res.detail[t] } : {}
+      needed_for: own(NEEDED_FOR, `automation:${t}`) ?? ["osa scripts / AppleScript fallbacks that talk to this app"],
+      ...own(res.detail ?? {}, t) ? { note: own(res.detail ?? {}, t) } : {}
     })),
     { id: "input_monitoring", kind: "input_monitoring", state: "granted", label: "Input Monitoring", allows: PERM_ALLOWS.input_monitoring, needed_for: [], note: "not used: this tool posts events, it never listens to the keyboard" }
   ];
@@ -520,4 +524,4 @@ export {
   saveDirs,
   resolveSavePath
 };
-//# sourceMappingURL=chunk-VMFQSZQF.js.map
+//# sourceMappingURL=chunk-S6BBHKYN.js.map

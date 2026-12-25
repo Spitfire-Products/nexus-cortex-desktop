@@ -1083,7 +1083,7 @@ await check('6: a click by ref names the element; a run script can click by ref 
   assert.ok(!run.isError, text(run));
   assert.match(text(run), /L2 insert \(10 chars\)/);
   assert.ok(!text(run).includes('more words'));
-  assert.deepEqual(sent('click')[n], { x: 160, y: 122, button: 'left', clickCount: 1 });
+  assert.deepEqual(sent('click')[n], { ref: 'e1', state_id: 's1-0badcafe' });
   assert.deepEqual(sent('type').at(-1), { ref: 'e2', state_id: 's1-0badcafe', text: 'more words', clear: false });
   assert.match(text(await d.handle({ action: 'run', script: 'click e1\ninsert TextField "Subject" -- z', validate: true })), /^VALID/);
   await d.close();
@@ -1207,8 +1207,8 @@ await check('3: with no list held for the application nothing is read or written
   const { d, state } = pickTool();
   await d.handle({ action: 'scan', app: 'Editor' });
   state.windows = [win(40, 'TextEdit', 'Notes', [5, 5], [50, 50]), ...APPS().reverse()];
-  await none(d, { app: 'edit', window: 1 });   // 'edit' now names two applications: not the list of one of them
   await none(d, { app: 'Mailer', window: 1 });
+  await none(d, { app: 'edit', window: 1 });   // 'edit' now names two applications: not the list of one of them
   await none(d, { window: 1 }, /no window list is held for this request.*Nothing was scanned\./);
   await d.close();
   const restarted = eltool();
@@ -1304,6 +1304,514 @@ await check('9: the MCP registration keeps unknown arguments (also where the SDK
     assert.match(r, /"submit" accepted as "press_enter"/);   // a known other spelling is taken, and said
     await d.close();
   } finally { for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+});
+
+// ── 0.16.3 ──
+const clicks = () => sent('click'), typed = () => sent('type');
+const keys = () => sent('keypress');
+/** a scanned Editor window while another application is in front, in a process that has looked at nothing else */
+const behind = async (rows) => {
+  core.twist = (r) => (rows && r.op === 'tree' ? treeOf(rows) : mailerInFront(r));
+  const t = eltool();
+  await t.d.handle({ action: 'scan', app: 'Editor' });
+  return t;
+};
+const script = (d, src, extra = {}) => d.handle({ action: 'run', script: src, screenshot: false, ...extra });
+
+await check('1.3: in a script click / left_click / press by ref are element actions, and the type that follows lands in that element with another application in front', async () => {
+  for (const line of ['click e2', 'left_click e2', 'press e2']) {
+    const { d } = await behind();
+    const n = clicks().length, m = typed().length;
+    const r = await script(d, `${line}\nwait 10ms\ntype INVENTED-q7\ntype more`);
+    assert.ok(!r.isError, `${line}: ${text(r)}`);
+    assert.deepEqual(clicks().slice(n), [{ ref: 'e2', state_id: 's1-0badcafe' }], line);
+    assert.deepEqual(typed().slice(m), [{ ref: 'e2', state_id: 's1-0badcafe', text: 'INVENTED-q7', clear: false }, { ref: 'e2', state_id: 's1-0badcafe', text: 'more', clear: false }], line);
+    assert.doesNotMatch(text(r), /INVENTED-q7/);
+    await d.close();
+  }
+});
+await check('1.3: the element takes no text, or a key / a new scan came between: the script stops and nothing is typed; the front window is not trusted after an element action', async () => {
+  for (const [src, extra, say] of [
+    ['click e1\ntype INVENTED-q7', {}, /type after click e1: the element takes no text; give a ref or use set_value/],
+    ['press e1\ntype INVENTED-q7', {}, /type after press e1: the element takes no text; give a ref or use set_value/],
+    ['click e2\nkey Tab\ntype INVENTED-q7', {}, /not_front: the script's window \(Editor "Notes draft"\) is not in front and could not be brought there; nothing was sent/],
+    ['click e2\nscan\ntype INVENTED-q7', {}, /type after click e2: the window was scanned again since/],
+    ['click e2\ntype enter -- INVENTED-q7', {}, /not_front: the script's window .* is not in front/],
+    ['click e2\ntype a\nkey Return', {}, /not_front: the script's window .* is not in front/],
+  ]) {
+    const { d } = await behind();
+    const m = typed().length, k = keys().length;
+    const r = await script(d, src, extra);
+    assert.equal(r.isError, true, `${src}: ${text(r)}`);
+    assert.match(text(r), say, src);
+    assert.ok(typed().slice(m).every(a => a.ref === 'e2' && a.text === 'a'), `${src}: ${JSON.stringify(typed().slice(m))}`);
+    if (src.endsWith('Return')) assert.equal(keys().length, k, 'Return went to the front window');
+    assert.doesNotMatch(text(r), /INVENTED-q7/);
+    await d.close();
+  }
+  core.twist = () => undefined;
+  const { d } = eltool();
+  await d.handle({ action: 'scan' });
+  const m = typed().length;
+  const r = await script(d, 'click e2\nclick 150,150\ntype abc', { expect_front: 'Editor' });   // a point click inside the script's window, then a bare type: both go to it
+  assert.ok(!r.isError, text(r));
+  assert.deepEqual(typed().slice(m), [{ text: 'abc' }]);
+  const c = clicks().length;
+  assert.match(text(await script(d, 'scan app=Editor\nclick e2\nclick 5,50\ntype abc')), /STOPPED at line 3 .*no_target: that point is outside the script's window \(Editor "Notes draft"\); nothing was sent/s);
+  assert.equal(clicks().length, c + 1);
+  assert.equal(typed().length, m + 1);
+  await d.close();
+});
+await check('1.3: a disabled element is refused before anything is sent, by ref in a script and directly', async () => {
+  const off = [{ ...TREE.rows[0], states: flags({ enabled: false }) }, TREE.rows[1]];
+  const { d } = await behind(off);
+  const n = core.verbs().filter(v => v !== 'screenshot').length;
+  for (const line of ['click e1', 'left_click e1', 'press e1', 'dclick e1']) assert.match(text(await script(d, line)), /STOPPED.*disabled: the element is disabled/s, line);
+  for (const action of ['left_click', 'right_click', 'double_click']) assert.equal(text(await d.handle({ action, ref: 'e1', screenshot: false })), 'disabled: the element is disabled; scan again or choose another');
+  assert.equal(core.verbs().filter(v => v !== 'screenshot').length, n);
+  await d.close();
+});
+
+const focused = () => sent('windowAction');
+await check('2.3: focus_window with window: <number> picks from the list of the application; without a list it answers with the list; a string stays a title', async () => {
+  const { d, state } = pickTool();
+  const first = await d.handle({ action: 'focus_window', app: 'Editor', window: 2 });
+  assert.equal(first.isError, true);
+  assert.match(text(first), /^desktop focus_window failed: no window list is held for "Editor": here it is\. 3 windows match: #1 .*Nothing was focused: keep the same app and pass window: <number>$/);
+  assert.deepEqual(focused(), []);
+  assert.match(text(await d.handle({ action: 'focus_window', app: 'Editor', window: 2, screenshot: false })), /^focused window #2 of 3 listed: "Panel" 300x200 at 100,100/);
+  assert.deepEqual(focused(), [{ action: 'focus', windowId: 'x11:12' }]);
+  state.windows = APPS().filter(w => w.id !== 'x11:12');
+  assert.match(text(await d.handle({ action: 'focus_window', app: 'Editor', window: 2 })), /the listed window #2 has changed: it is gone.*Nothing was focused/s);
+  assert.equal(focused().length, 1);
+  assert.match(text(await d.handle({ action: 'focus_window', app: 'Editor', window: 1, title: 'Main' })), /window: <number> or title, not both/);
+  state.windows = [win(101, 'Editor', 'A', [0, 0], [10, 10]), win(102, 'Editor', 'B', [0, 0], [10, 10]), win(103, 'Editor', '7', [0, 0], [10, 10])];
+  await d.handle({ action: 'focus_window', window: '7', screenshot: false });
+  assert.deepEqual(focused().at(-1), { action: 'focus', windowId: 'x11:103' });
+  await d.close();
+});
+
+/** the roster with the main flag, given only when it is asked for */
+const mainTool = (ids, windows = APPS()) => {
+  const state = { ids, windows, asked: 0, reply: null };
+  core.twist = (r) => {
+    if (r.op !== 'roster') return undefined;
+    if (!r.args.main) return rosterOf(state.windows);
+    state.asked++;
+    return state.reply ?? rosterOf(state.windows.map(w => ({ ...w, main: state.ids.includes(w.id) })));
+  };
+  return { state, ...eltool() };
+};
+await check('3.3: a scan by application reads the main window when exactly one is named, and says so; 0 or 2 main rows give the list', async () => {
+  const one = mainTool(['x11:12']);
+  const r = await one.d.handle({ action: 'scan', app: 'Editor' });
+  assert.ok(!r.isError, text(r));
+  assert.match(text(r).split('\n')[0], /read the main window \(#2 of 3: "Panel"\); pass window: <number> for another/);
+  assert.deepEqual(trees(), ['x11:12']);
+  assert.match(text(await one.d.handle({ action: 'scan', app: 'Editor', window: 1 })), /read window #1 of 3 listed: "Main"/);
+  assert.equal(one.state.asked, 1);
+  await one.d.close();
+  for (const ids of [[], ['x11:11', 'x11:13']]) {
+    const t = mainTool(ids), n = trees().length;
+    const list = await t.d.handle({ action: 'scan', app: 'Editor' });
+    assert.match(text(list), /^desktop scan failed: 3 windows match: #1 "Main".*pass window: <number>$/, `${ids.length}: ${text(list)}`);
+    assert.equal(list.isError, true);
+    assert.equal(trees().length, n);
+    await t.d.close();
+  }
+});
+await check('3.3: a title that several windows match is listed and the core is not asked for a main window; a single window neither', async () => {
+  const { d, state } = mainTool(['x11:12']);
+  assert.match(text(await d.handle({ action: 'scan', app: 'Editor', window: 'Panel' })), /2 windows match/);
+  assert.ok(!(await d.handle({ action: 'scan', app: 'Editor', window: 'Main' })).isError);
+  assert.equal(state.asked, 0);
+  assert.deepEqual(trees(), ['x11:11']);
+  await d.close();
+});
+await check('3.3: a core that ignores or refuses the argument behaves as before', async () => {
+  for (const reply of [rosterOf(APPS()), err('bad_args', 'unknown argument'), { result: { intent: 'i', result: {} } }]) {
+    const { d, state } = mainTool([]);
+    state.reply = reply;
+    const n = trees().length;
+    const r = await d.handle({ action: 'scan', app: 'Editor' });
+    assert.match(text(r), /3 windows match: #1 "Main".*Nothing was scanned: keep the same app and pass window: <number>$/, text(r));
+    assert.equal(trees().length, n);
+    await d.close();
+  }
+});
+await check('3.3: a main flag that moves reads the window that the result names, and no other', async () => {
+  const { d, state } = mainTool(['x11:11']);
+  for (const [id, say] of [['x11:13', /#3 of 3: "Panel"/], ['x11:11', /#1 of 3: "Main"/], ['x11:12', /#2 of 3: "Panel"/]]) {
+    state.ids = [id];
+    assert.match(text(await d.handle({ action: 'scan', app: 'Editor' })), say);
+    assert.equal(trees().at(-1), id);
+  }
+  assert.match(text(await createVerbs(d).call('scan', { container: 'Editor' })).split('\n')[0], /^scan .* — read the main window \(#2 of 3: "Panel"\); pass container: "Editor\/<number>" for another \(the others: #1 "Main", #3 "Panel"\)$/);
+  await d.close();
+});
+
+await check('4.3: a label with app is looked up in that application\'s window only, with another application in front', async () => {
+  core.twist = mailerInFront;
+  const { d } = eltool();
+  const r = await d.handle({ action: 'press', label: 'Save', app: 'Editor', screenshot: false });
+  assert.ok(!r.isError, text(r));
+  assert.deepEqual(trees(), ['x11:6291457']);
+  assert.deepEqual(clicks(), [{ ref: 'e1', state_id: 's1-0badcafe' }]);
+  const n = core.verbs().filter(v => v !== 'screenshot').length;
+  for (const [a, say] of [
+    [{ action: 'press', label: 'Save', app: 'Nowhere' }, /no window matches "Nowhere"/],
+    [{ action: 'press', label: 'INVENTED-label', app: 'Editor' }, /no element with that label in the window of "Editor" that was read; nothing was sent/],
+    [{ action: 'press', label: 'Save', app: 'Mailer' }, /asked for "Mailer" answered with a window of "Editor": nothing was sent/],
+    [{ action: 'set_value', label: 'Subject', app: 'Editor', text: 'INVENTED-q7' }, /set_value refused: "Editor" is not the front window/],
+  ]) {
+    const x = await d.handle({ ...a, screenshot: false });
+    assert.equal(x.isError, true, JSON.stringify(a));
+    assert.match(text(x), say);
+    assert.doesNotMatch(text(x), /INVENTED/);
+  }
+  assert.equal(core.verbs().filter(v => v !== 'screenshot').length, n);
+  core.twist = () => undefined;
+  assert.ok(!(await d.handle({ action: 'set_value', label: 'Subject', app: 'Editor', text: 'v', screenshot: false })).isError);
+  await d.close();
+});
+await check('4.3: several windows and no main one: a label with app lists them and presses nothing; with one main it looks there', async () => {
+  const t = mainTool([]);
+  assert.match(text(await t.d.handle({ action: 'press', label: 'Save', app: 'Editor', screenshot: false })), /3 windows match/);
+  assert.deepEqual(clicks(), []);
+  t.state.ids = ['x11:13'];
+  assert.ok(!(await t.d.handle({ action: 'press', label: 'Save', app: 'Editor', screenshot: false })).isError);
+  assert.equal(trees().at(-1), 'x11:13');
+  await t.d.close();
+});
+
+await check('5.3: an unreadable reply to any act says that the act may or may not have happened, with the reason code first', async () => {
+  const SAY = /may or may not have happened: scan before repeating/i;
+  for (const reply of [() => 'nonsense\n', (r) => JSON.stringify({ v: 1, id: r.id, ok: true }) + '\n', (r) => `{"v":1,"id":${r.id},"ok":true,"result":{"result":7}}\n`]) {
+    for (const a of [{ action: 'left_click', coordinate: [5, 50] }, { action: 'press', ref: 'e1' }, { action: 'set_value', ref: 'e2', text: 'q' }]) {
+      const { d } = eltool();
+      core.twist = () => undefined;
+      await d.handle({ action: 'scan' });
+      core.twist = (r) => (r.op === 'act' && r.args.verb !== 'grab' && r.args.verb !== 'screenshot' ? { raw: () => [reply(r)] } : undefined);
+      const x = await d.handle({ ...a, screenshot: false, expect_front: 'Editor' });
+      assert.match(text(x), /^(uncertain|no_result): /, text(x));
+      assert.match(text(x), SAY, text(x));
+      assert.doesNotMatch(text(x), /failed/i);
+      await d.close();
+    }
+  }
+});
+
+const NAMES = ['constructor', 'toString', 'hasOwnProperty', 'valueOf', '__proto__'];
+const NOFN = /native code|\[object|function /;
+await check('6.3: an argument, key, hotkey, variable or verb with a name every object inherits is an unknown word', async () => {
+  const { d } = eltool();
+  for (const k of NAMES) {
+    const r = await d.handle(JSON.parse(`{"action":"windows","${k}":1}`));
+    assert.ok(text(r).includes(`unknown argument "${k}" was IGNORED`), `${k}: ${text(r)}`);
+    assert.doesNotMatch(text(r), NOFN, k);
+    for (const a of [{ action: 'hotkey', name: k }, { action: 'key', text: k }, { action: 'key', text: `${k}+a` }, { action: 'run', script: `type \${${k}}` }, { action: 'run', script: `hotkey ${k}` }, { action: 'run', script: `key ${k}` }]) {
+      const x = await d.handle({ ...a, screenshot: false, expect_front: 'Editor' });
+      assert.equal(x.isError, true, `${JSON.stringify(a)}: ${text(x)}`);
+      assert.doesNotMatch(text(x), NOFN, JSON.stringify(a));
+    }
+    const v = createVerbs(d);
+    assert.match(text(await v.call(k, {})), /unknown verb/);
+    assert.doesNotMatch(text(await v.call('scan', JSON.parse(`{"${k}":1}`))), NOFN, k);
+    assert.match(text(await v.call('dispatch', { tool: k })), /is not a desktop verb/);
+  }
+  assert.deepEqual(typed(), []); assert.deepEqual(keys(), []);
+  await d.close();
+});
+await check('7.3: unknown names are at most five and cut at 40 characters, quickly; a caller\'s _bind never reaches the tool', async () => {
+  const { d } = tool();
+  const t0 = Date.now();
+  const long = await d.handle({ action: 'windows', ['x'.repeat(200_000)]: 1 });
+  const ms = Date.now() - t0;
+  assert.ok(ms < 100 && text(long).length < 1000, `${ms} ms, ${text(long).length} chars`);
+  assert.ok(text(long).includes(`unknown argument "${'x'.repeat(40)}..." was IGNORED`), text(long));
+  const many = await d.handle({ action: 'windows', ...Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`odd${i}`, 1])) });
+  assert.ok(text(many).includes('and 4995 more') && text(many).length < 1000, `${text(many).length}: ${text(many).slice(-200)}`);
+  const n = clicks().length;
+  const b = await d.handle({ action: 'left_click', coordinate: [5, 50], screenshot: false, _bind: { win: 5 }, _in_script: true });
+  assert.ok(!b.isError, text(b));
+  assert.match(text(b), /unknown argument "_bind" was IGNORED; unknown argument "_in_script" was IGNORED/);
+  assert.doesNotMatch(text(b), /preflight|undefined|did you mean/);
+  assert.equal(clicks().length, n + 1);
+  await d.close();
+});
+
+await check('8.3: the list of 500 windows is at most 20 rows and under 2,000 characters; a number beyond the rows still picks', async () => {
+  for (const [title, apps] of [['T', ['Many']], ['a long "quoted" title '.repeat(9), ['Many Application With A Long Name One', 'Many Application With A Long Name Two']]]) {
+    const many = Array.from({ length: 500 }, (_, i) => win(1000 + i, apps[i % apps.length], `${title}${i}`, [-1920, -1080], [1920, 1080], { minimized: true }));
+    core.twist = (r) => (r.op === 'roster' ? rosterOf(many) : undefined);
+    const { d } = eltool();
+    const r = text(await d.handle({ action: 'scan', app: 'Many' }));
+    const shown = (r.match(/#\d+ /g) ?? []).length;
+    assert.ok(r.length < 2000 && shown <= 20 && shown >= 8, `${r.length} chars, ${shown} rows`);
+    assert.ok(r.includes(`, and ${500 - shown} more: name a title (pass window: 1 to 500)`), r.slice(-300));
+    assert.ok(!(await d.handle({ action: 'scan', app: 'Many', window: 400 })).isError);
+    assert.equal(trees().at(-1), 'x11:1399');
+    await d.close();
+  }
+});
+await check('9.3: the verbs surface is told the argument it takes, and that argument reads the window', async () => {
+  core.twist = (r) => (r.op === 'roster' ? rosterOf(APPS()) : undefined);
+  const { d } = eltool();
+  const v = createVerbs(d);
+  for (const [verb, arg] of [['scan', 'container'], ['snapshot', 'root']]) {
+    const r = text(await v.call(verb, { [arg]: 'Editor' }));
+    assert.ok(r.includes(`(pass ${arg}: "Editor/N", N = 1 to 3). Nothing was scanned: pass ${arg}: "Editor/<number>"`), r);
+    assert.doesNotMatch(r, /window: /);
+    assert.ok(!(await v.call(verb, { [arg]: 'Editor/2' })).isError);
+    assert.equal(trees().at(-1), 'x11:12');
+  }
+  await d.close();
+});
+await check('10.3: a pick with no app directly after one application\'s list reads that list while it is unchanged', async () => {
+  const { d, state } = pickTool();
+  const refused = async (re = /no window list is held for this request/) => {
+    const n = trees().length, r = await d.handle({ action: 'scan', window: 2 });
+    assert.equal(r.isError, true, text(r)); assert.match(text(r), re); assert.equal(trees().length, n);
+  };
+  await d.handle({ action: 'scan', app: 'Editor' });
+  assert.match(text(await d.handle({ action: 'scan', window: 2 })), /read window #2 of 3 listed: "Panel" 300x200/);
+  await refused();   // a read came between
+  await d.handle({ action: 'scan', app: 'Editor' });
+  state.windows = APPS().reverse();   // same ids, another order
+  await refused();
+  await d.handle({ action: 'scan', app: 'Editor' });
+  state.windows = APPS().filter(w => w.id !== 'x11:11');
+  await refused();
+  state.windows = APPS();
+  await d.handle({ action: 'scan', app: 'Editor' });
+  await d.handle({ action: 'left_click', coordinate: [5, 50], screenshot: false });   // an act came between
+  await refused();
+  await d.handle({ action: 'scan', app: 'Editor' });
+  await d.handle({ action: 'scan', app: 'Mailer' });
+  assert.match(text(await d.handle({ action: 'scan', window: 2 })), /read window #2 of 2 listed: "Draft"/);
+  await d.close();
+});
+
+// ── 0.16.3 step 2: a run script has ONE target window ──
+/** a desktop that behaves like one: a point click raises the window under the point, the core's focus verb raises a window, an element action raises nothing. The list is front first.
+ *  `reached` = for every input, the application it reached */
+const desk = () => {
+  const st = { windows: [win(6291458, 'Mailer', 'Inbox', [400, 200], [500, 400]), win(6291457, 'Editor', 'Notes', [100, 100], [600, 400])], refuse: null, deaf: false, steal: false, read: '', reached: [], after: null };
+  const raise = (id) => { const i = st.windows.findIndex(w => w.id === id); if (i > 0) st.windows.unshift(...st.windows.splice(i, 1)); };
+  const reply = (result) => ({ result: { intent: 'i', result, preflight: null } });
+  st.front = () => { raise('x11:6291458'); st.reached.length = 0; };
+  core.twist = (r) => {
+    if (r.op === 'roster') return reply({ displays: ROSTER.displays, front: st.windows[0]?.id ?? null, count: st.windows.length, windows: st.windows });
+    if (r.op === 'tree') { const w = st.windows.find(x => x.id === (r.args.container ?? st.windows[0].id)); if (!w) return { error: { code: 'no_target', message: 'gone' } }; st.read = w.app; return reply({ ...TREE, window: w.id, app: w.app, title: w.title }); }
+    if (r.op !== 'act') return undefined;
+    const { verb, args } = r.args;
+    if (verb === 'screenshot' || verb === 'grab') return undefined;
+    if (verb === 'windowAction') { if (st.refuse) return { error: { code: st.refuse, message: 'no' } }; if (!st.deaf) raise(args.windowId); return undefined; }
+    let to = st.windows[0]?.app;
+    if (args.ref) to = st.read;
+    else if (args.x !== undefined) { const hit = st.windows.find(w => args.x >= w.at[0] && args.x < w.at[0] + w.size[0] && args.y >= w.at[1] && args.y < w.at[1] + w.size[1]); to = hit?.app ?? '(desktop)'; if (hit && verb === 'click') raise(hit.id); }
+    if (verb !== 'execute') st.reached.push([verb, to]);
+    st.after?.(verb, args);
+    if (st.steal) raise('x11:6291458');   // another application takes the front after every input
+    return undefined;
+  };
+  return st;
+};
+const elsewhere = (st, app = 'Editor') => st.reached.filter(([, to]) => to !== app);
+const HEAD = 'scan app=Editor\nclick e2\n';
+const TABLE = [   // the rows of the pre-publish pass: [the line after `click e2`, what the script does]
+  ['key cmd+a', 'ok'], ['key cmd+v', 'ok'], ['key cmd+w', 'ok'], ['key cmd+Return', 'ok'], ['hotkey paste', 'ok'], ['key Return', 'ok'], ['key cmd+w cmd+v', 'ok'],
+  ['type enter -- INVENTED-q7', 'ok'], ['type INVENTED-q7', 'ok'], ['type paste -- INVENTED-q7', 'ok'],
+  ['press TextField "Subject"\ntype INVENTED-q7', 'ok'], ['press Button "Save"', 'ok'], ['set_value TextField "Subject" -- INVENTED-q7', 'ok'], ['insert TextField "Subject" -- INVENTED-q7', 'ok'],
+  ['click e1\ntype INVENTED-q7', 'takes no text'], ['key cmd+a\ntype INVENTED-q7', 'focus may be elsewhere'], ['rclick e2', 'ok'], ['dclick e2\ntype INVENTED-q7', 'ok'], ['fill 300,200 -- INVENTED-q7', 'ok'],
+];
+await check('S.1: every row of the pass: with another application in front each line goes to the script\'s window, or the script stops; 0 lines reach the other application', async () => {
+  for (const steal of [false, true]) for (const looked of [false, true]) for (const [line, want] of TABLE) {
+    const st = desk(); const { d } = eltool(); st.front(); st.steal = steal;
+    if (looked) await d.handle({ action: 'screenshot' });
+    const r = await script(d, HEAD + line);
+    const at = `${line} (steal ${steal}, screenshot before ${looked}): ${text(r)}`;
+    assert.deepEqual(elsewhere(st), [], at);
+    if (want === 'ok') assert.ok(!r.isError && /^script ok/.test(text(r)), at); else assert.ok(r.isError && text(r).includes(want), at);
+    assert.doesNotMatch(text(r), /INVENTED/);
+    await d.close();
+  }
+});
+await check('S.2: `type enter` after a click by ref puts the text into the element, then Return to the window; when the window cannot be brought, nothing is written', async () => {
+  const st = desk(); const { d } = eltool(); st.front();
+  const m = typed().length, k = keys().length;
+  const r = await script(d, `${HEAD}type enter -- INVENTED-q7`);
+  assert.ok(!r.isError, text(r));
+  assert.deepEqual(typed().slice(m), [{ ref: 'e2', state_id: 's1-0badcafe', text: 'INVENTED-q7', clear: false }]);
+  assert.deepEqual(keys().slice(k), [{ key: 'Enter', modifiers: [] }]);
+  assert.match(text(r), /brought Editor "Notes" to the front first/);
+  st.front(); st.refuse = 'scope';
+  const n = typed().length;
+  assert.match(text(await script(d, `${HEAD}type enter -- INVENTED-q7`)), /STOPPED at line 3 .*scope: the script's window \(Editor "Notes"\) is not in front and could not be brought there; nothing was sent/s);
+  assert.equal(typed().length, n);
+  assert.deepEqual(st.reached.filter(([v]) => v !== 'click'), []);
+  await d.close();
+});
+await check('S.3: the focus verb refused, or answered and not done: the script stops at that line, says the lines done and sends nothing', async () => {
+  for (const [set, code] of [[(st) => { st.refuse = 'scope'; }, 'scope'], [(st) => { st.refuse = 'act_not_allowed'; }, 'act_not_allowed'], [(st) => { st.deaf = true; }, 'not_front']]) {
+    for (const line of ['key cmd+a', 'key Return', 'hotkey paste', 'click 150,150', 'scroll 150,150 down 2', 'move 150,150', 'rclick e2', 'fill 300,200 -- hi']) {
+      const st = desk(); const { d, home } = eltool(); st.front(); set(st);
+      const r = await script(d, HEAD + line);
+      assert.equal(r.isError, true, `${line}: ${text(r)}`);
+      assert.ok(text(r).includes(`${code}: the script's window (Editor "Notes") is not in front and could not be brought there; nothing was sent`), text(r));
+      assert.match(text(r), /L1 scan app=Editor[\s\S]*L2 click e2/);
+      assert.deepEqual(st.reached.map(([v]) => v), ['click'], line);   // the element action only
+      assert.ok(rows(home).some(x => x.code === code || x.error === code), log(home));
+      await d.close();
+    }
+    const st = desk(); const { d } = eltool(); st.front(); set(st);
+    assert.ok(text(await script(d, 'scan app=Editor\ntype hi')).includes(`${code}: the script's window (Editor "Notes") is not in front`), 'a bare type');
+    assert.deepEqual(st.reached, []);
+    await d.close();
+  }
+});
+await check('S.4: the target window closes in the middle: the next line of every kind stops, nothing reaches another application', async () => {
+  for (const line of ['key cmd+v', 'hotkey paste', 'click 150,150', 'press e1', 'press Button "Save"', 'set_value TextField "Subject" -- hi', 'if element Button "Save"\nkey cmd+s\nend']) {
+    const st = desk(); const { d } = eltool(); st.front();
+    st.after = (verb) => { if (verb === 'keypress') st.windows = st.windows.filter(w => w.app !== 'Editor'); };
+    const r = await script(d, `${HEAD}key cmd+w\n${line}\nkey cmd+a`);
+    assert.equal(r.isError, true, `${line}: ${text(r)}`);
+    assert.match(text(r), /no_target: (the script's window|that element)/, line);
+    assert.deepEqual(elsewhere(st), [], line);
+    assert.equal(st.reached.length, 2, `${line}: ${JSON.stringify(st.reached)}`);
+    await d.close();
+  }
+});
+await check('S.5: a second scan names a new target and says so; a ref of the earlier scan and a ref after `focus` are not sent', async () => {
+  const st = desk(); const { d } = eltool(); st.front();
+  const r = await script(d, `${HEAD}key cmd+a\nscan app=Mailer\nkey cmd+v\ntype hi`);
+  assert.ok(!r.isError, text(r));
+  assert.match(text(r), /L1 scan app=Editor .*the script's window: Editor "Notes"/);
+  assert.match(text(r), /L4 scan app=Mailer .*the script's window is now Mailer "Inbox"/);
+  assert.deepEqual(st.reached.map(([v, to]) => `${v}:${to}`), ['click:Editor', 'keypress:Editor', 'keypress:Mailer', 'type:Mailer']);
+  st.front();
+  const f = await script(d, `${HEAD}focus Mailer\nkey cmd+a`);
+  assert.ok(!f.isError, text(f));
+  assert.match(text(f), /L3 focus Mailer .*the script's window is now Mailer "Inbox"/);
+  assert.deepEqual(st.reached.map(([v, to]) => `${v}:${to}`), ['click:Editor', 'keypress:Mailer']);
+  st.front();
+  const g = await script(d, `${HEAD}focus Mailer\npress e1`);
+  assert.match(text(g), /no_target: e1 is not from a scan of the script's window \(Mailer "Inbox"\): scan it first; nothing was sent/);
+  assert.deepEqual(st.reached.map(([v]) => v), ['click']);
+  await d.close();
+});
+await check('S.6: a bare scan reads the script\'s window when another application is in front; a condition reads it too', async () => {
+  const st = desk(); const { d } = eltool(); st.front();
+  const n = trees().length;
+  const r = await script(d, `${HEAD}scan\nif element Button "Save"\npress e1\nend\nkey cmd+a`);
+  assert.ok(!r.isError, text(r));
+  assert.deepEqual([...new Set(trees().slice(n))], ['x11:6291457']);
+  assert.deepEqual(elsewhere(st), []);
+  await d.close();
+});
+await check('S.7: a script whose first name is a ref the caller holds: that window is the target from the first line; lines before a first `scan app` are said', async () => {
+  const st = desk(); const { d } = eltool();
+  await d.handle({ action: 'scan', app: 'Editor' }); st.front();
+  const r = await script(d, 'key cmd+a\npress e1\nkey cmd+s');
+  assert.ok(!r.isError, text(r));
+  assert.deepEqual(elsewhere(st), []);
+  st.front();
+  const s2 = await script(d, 'key cmd+a\nscan app=Editor\nkey cmd+s');
+  assert.ok(!s2.isError, text(s2));
+  assert.match(text(s2), /1 input line\(s\) before the script's window was set went to the front window/);
+  assert.deepEqual(st.reached.map(([, to]) => to), ['Mailer', 'Editor']);
+  await d.close();
+});
+await check('S.8: a point under another application\'s window is not clicked; `launch` makes the launched application the target', async () => {
+  const st = desk(); const { d } = eltool(); st.front();
+  st.windows.unshift(win(77, 'Overlay', 'Float', [100, 100], [100, 100], { layer: 3 }));
+  assert.match(text(await script(d, `${HEAD}click 150,150`)), /covered: that point is under another application's window, not in the script's window \(Editor "Notes"\); nothing was sent/);
+  assert.deepEqual(st.reached.map(([v]) => v), ['click']);
+  st.windows = st.windows.filter(w => w.app !== 'Overlay');
+  st.front();
+  const none = await script(d, `${HEAD}launch xclock\nkey cmd+a`);
+  assert.match(text(none), /no_target: the script's window \(xclock\) is not in front and could not be brought there; nothing was sent/);
+  assert.deepEqual(st.reached.map(([v]) => v), ['click']);
+  st.front();
+  st.after = (verb) => { if (verb === 'execute') st.windows.unshift(win(88, 'xclock', 'Clock', [10, 10], [50, 50])); };
+  const ok2 = await script(d, `${HEAD}launch xclock\nkey cmd+a`);
+  assert.ok(!ok2.isError, text(ok2));
+  assert.deepEqual(st.reached.map(([v, to]) => `${v}:${to}`), ['click:Editor', 'keypress:xclock']);
+  assert.match(text(await script(d, 'scan app=Editor\nlaunch xclock\npress e1')), /no_target: e1 is not from a scan of the script's window/);
+  await d.close();
+});
+await check('S.9: 30 mixed scripts with another application in front: 0 lines reach it', async () => {
+  const LINES = ['click e2', 'press e1', 'click e1', 'type hi', 'type enter -- hi', 'key cmd+a', 'key Return', 'key Tab', 'hotkey paste', 'key cmd+w cmd+v', 'paste -- hi', 'click 150,150', 'click 850,550', 'rclick e2', 'dclick e2',
+    'scroll 150,150 down 2', 'move 150,150', 'fill 300,200 -- hi', 'press TextField "Subject"', 'press Button "Save"', 'set_value TextField "Subject" -- hi', 'insert e2 -- yo', 'wait 10ms', 'scan', 'if element Button "Save"\nkey cmd+s\nend'];
+  let seed = 7; const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  let inputs = 0, okRuns = 0;
+  for (let i = 0; i < 30; i++) {
+    const st = desk(); const { d } = eltool(); st.front(); st.steal = i % 2 === 1;
+    const src = `scan app=Editor\n${Array.from({ length: 3 + rnd(6) }, () => LINES[rnd(LINES.length)]).join('\n')}`;
+    const r = await script(d, src);
+    assert.deepEqual(elsewhere(st), [], `${src}\n${text(r)}`);
+    inputs += st.reached.length; if (!r.isError) okRuns++;
+    await d.close();
+  }
+  assert.ok(inputs > 60 && okRuns > 5, `${inputs} inputs, ${okRuns} scripts ran to the end`);
+});
+await check('F79: press / set_value by label with app name the window they acted in, also when the outcome is unknown', async () => {
+  const t = mainTool(['x11:13']);
+  for (const a of [{ action: 'press', label: 'Save', app: 'Editor' }, { action: 'set_value', label: 'Subject', app: 'Editor', text: 'INVENTED-q7', allow_front_change: true }]) {
+    t.state.windows = [win(11, 'Editor', 'Draft A', [0, 0], [800, 600]), win(13, 'Editor', 'Draft C', [500, 100], [320, 220])];
+    const r = text(await t.d.handle({ ...a, screenshot: false, ...(a.action === 'set_value' ? { expect_front: 'Editor' } : {}) }));
+    assert.ok(r.includes('in the main window (#2 of 2: "Draft C")'), r);
+    assert.doesNotMatch(r, /INVENTED/);
+  }
+  const prev = core.twist; core.twist = (q) => (q.op === 'act' && q.args.verb === 'click' ? { result: { intent: 'i' } } : prev(q));
+  const u = text(await t.d.handle({ action: 'press', label: 'Save', app: 'Editor', screenshot: false }));
+  assert.match(u, /^no_result: .*\(in the main window \(#2 of 2: "Draft C"\)\)$/s);
+  core.twist = () => undefined;
+  assert.match(text(await t.d.handle({ action: 'press', label: 'Save', app: 'Editor', screenshot: false })), / — in the window "Notes draft" of "Editor"$/);
+  await t.d.close();
+});
+await check('F80: a partial application name is listed as before: the main window is not asked for', async () => {
+  const t = mainTool(['x11:11'], [...APPS().slice(0, 3), win(20, 'TextEdit', 'Plain', [0, 0], [300, 300])]);
+  for (const a of [{ action: 'scan', app: 'edit' }, { action: 'press', label: 'Save', app: 'edit' }]) {
+    const n = trees().length, r = await t.d.handle(a);
+    assert.equal(r.isError, true, text(r));
+    assert.match(text(r), /4 windows match/);
+    assert.equal(trees().length, n);
+  }
+  assert.equal(t.state.asked, 0);
+  await t.d.close();
+});
+await check('F81: the refusal of a bare key after an element action names focus_window first and offers no screenshot', async () => {
+  for (const first of [{ action: 'press', ref: 'e1' }, { action: 'set_value', ref: 'e2', text: 'v' }, { action: 'type', ref: 'e2', text: 'v' }]) {
+    const st = desk(); const { d } = eltool(); await d.handle({ action: 'scan', app: 'Editor' }); st.front();
+    await d.handle({ ...first, screenshot: false });
+    const r = text(await d.handle({ action: 'key', text: 'Return', screenshot: false }));
+    assert.match(r, /key refused: the last element action brought no window to the front\. First call focus_window app: "Editor" title: "Notes", then send this again\./);
+    assert.doesNotMatch(r, /screenshot/i);
+    assert.ok(!(await d.handle({ action: 'focus_window', app: 'Editor', title: 'Notes', screenshot: false })).isError);
+    assert.ok(!(await d.handle({ action: 'key', text: 'Return', screenshot: false })).isError);
+    assert.deepEqual(st.reached.at(-1), ['keypress', 'Editor']);
+    await d.close();
+  }
+});
+await check('F83: a number with no app is refused after a `windows`, a `screenshot` or any other call came between', async () => {
+  for (const between of [{ action: 'windows' }, { action: 'screenshot' }, { action: 'info' }, { action: 'wait', duration: 0, screenshot: false }, { action: 'cursor_position' }]) {
+    const { d } = pickTool();
+    await d.handle({ action: 'scan', app: 'Editor' });
+    await d.handle(between);
+    const n = trees().length, r = await d.handle({ action: 'scan', window: 2 });
+    assert.match(text(r), /no window list is held for this request/, `${between.action}: ${text(r)}`);
+    assert.equal(trees().length, n);
+    await d.close();
+  }
+});
+await check('F84: the main-window line names the other windows, at most 20 rows', async () => {
+  const many = Array.from({ length: 60 }, (_, i) => win(100 + i, 'Editor', `Doc ${i + 1}`, [0, 0], [300, 200]));
+  const t = mainTool(['x11:101'], many);
+  const r = text(await t.d.handle({ action: 'scan', app: 'Editor' })).split('\n')[0];
+  assert.match(r, /read the main window \(#2 of 60: "Doc 2"\); pass window: <number> for another \(the others: #1 "Doc 1", #3 "Doc 3",.* #20 "Doc 20", and 40 more: name a title\)/);
+  assert.ok(r.length < 2000, String(r.length));
+  await t.d.close();
 });
 
 if (process.env.NCT_TABLE) console.log(table.join('\n'));

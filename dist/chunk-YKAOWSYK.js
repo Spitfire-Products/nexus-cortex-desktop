@@ -6,10 +6,13 @@ import {
 } from "./chunk-HGVXLXW5.js";
 import {
   CAPABILITY_TABLE
-} from "./chunk-TJEY56VJ.js";
+} from "./chunk-UY2DYNLJ.js";
 import {
   HOTKEYS
-} from "./chunk-X4BAL5BW.js";
+} from "./chunk-Z3QIS36H.js";
+import {
+  own
+} from "./chunk-DAFMYE6V.js";
 
 // src/verbs.ts
 import fs from "node:fs";
@@ -229,7 +232,7 @@ var KEYS = {
 function webKeyToCombo(key, modifiers, mac = false) {
   const mods = [];
   const add = (m) => {
-    const n = { ctrl: "ctrl", control: "ctrl", shift: "shift", alt: "alt", option: "alt", meta: "cmd", cmd: "cmd", command: "cmd", super: "cmd", win: "cmd" }[m.toLowerCase()];
+    const n = own({ ctrl: "ctrl", control: "ctrl", shift: "shift", alt: "alt", option: "alt", meta: "cmd", cmd: "cmd", command: "cmd", super: "cmd", win: "cmd" }, m.toLowerCase());
     if (!n) throw new Error(`unknown modifier "${m}" (ctrl, shift, alt, meta)`);
     if (!mods.includes(n)) mods.push(n);
   };
@@ -239,7 +242,7 @@ function webKeyToCombo(key, modifiers, mac = false) {
   }
   const k0 = String(key ?? "");
   if (!k0) throw new Error("key is required");
-  let k = KEYS[k0.toLowerCase()] ?? (/^f\d{1,2}$/i.test(k0) ? k0.toUpperCase() : k0);
+  let k = own(KEYS, k0.toLowerCase()) ?? (/^f\d{1,2}$/i.test(k0) ? k0.toUpperCase() : k0);
   if (mac && k === "Delete") k = "forwarddelete";
   return [...mods, k].join("+");
 }
@@ -269,7 +272,7 @@ var EXTENSION_ARGS = Object.fromEntries(VERBS.map((v) => [v.name, {
   ...KEY_VERBS.has(v.name) ? { app: APP_ARG } : {},
   ..."selector" in v.args && !("ref" in v.args) ? { ref: REF_ALIAS_ARG } : {}
 }]));
-var declaredArgs = (verb) => ({ ...VERB_BY_NAME[verb]?.args ?? {}, ...EXTENSION_ARGS[verb] ?? {} });
+var declaredArgs = (verb) => ({ ...own(VERB_BY_NAME, verb)?.args ?? {}, ...own(EXTENSION_ARGS, verb) ?? {} });
 var TARGET_KEYS = ["ref", "selector", "x", "y"];
 var VERB_READS = {
   execute: ["command"],
@@ -320,9 +323,10 @@ var refusal = (m) => m.replace(
 var fail = (m) => ({ content: [{ type: "text", text: m }], isError: true });
 var ok = (m, extra = []) => ({ content: [{ type: "text", text: m }, ...extra] });
 function checkVerb(name, args = {}) {
-  const v = VERB_BY_NAME[name];
+  const v = own(VERB_BY_NAME, name);
   const notes = [];
-  if (!v) return { ok: false, reason: `unknown verb "${name}" (verbs: ${VERBS.map((x) => x.name).join(", ")})`, notes };
+  let unknown = 0;
+  if (!v) return { ok: false, reason: `unknown verb "${String(name).slice(0, 40)}" (verbs: ${VERBS.map((x) => x.name).join(", ")})`, notes };
   if (v.semantics === "unsupported") return { ok: false, reason: v.reason, notes };
   const a = args && typeof args === "object" ? args : {};
   for (const [k, val] of Object.entries(a)) {
@@ -335,9 +339,9 @@ function checkVerb(name, args = {}) {
       if (typeof val !== "string" || !val.trim()) return { ok: false, reason: `${name}.app must be the name of the application you expect in front (a string)`, notes };
       continue;
     }
-    const s = v.args[k] ?? EXTENSION_ARGS[name]?.[k];
+    const s = own(v.args, k) ?? own(EXTENSION_ARGS[name] ?? {}, k);
     if (!s) {
-      notes.push(`argument "${k}" is not a ${name} argument on the desktop and was ignored`);
+      if (++unknown <= 5) notes.push(`argument "${k.length > 40 ? `${k.slice(0, 40)}...` : k}" is not a ${name} argument on the desktop and was ignored`);
       continue;
     }
     if (s.cls === "refused") return { ok: false, reason: `${name}.${k}: ${s.note}`, notes };
@@ -350,6 +354,7 @@ function checkVerb(name, args = {}) {
     if (s.enum && !s.enum.includes(val)) return bad(`one of ${s.enum.join(" | ")}`);
     if (s.cls === "ignored") notes.push(`${k} ignored: ${s.note}`);
   }
+  if (unknown > 5) notes.push(`and ${unknown - 5} more`);
   for (const [k, s] of Object.entries(v.args)) if (s.required && (a[k] === void 0 || a[k] === null || a[k] === "")) return { ok: false, reason: `${name} needs ${k}`, notes };
   for (const k of ["selector", "root"]) {
     if (typeof a[k] === "string" && a[k] && v.args[k] && v.args[k].cls === "differs" && v.args[k].note?.startsWith("an address") && !ADDR.test(a[k].trim()))
@@ -379,7 +384,7 @@ function checkVerb(name, args = {}) {
   if (name === "scroll" && a.amount !== void 0 && !(a.amount > 0)) return { ok: false, reason: "scroll.amount must be a positive number of pixels", notes };
   if (name === "dispatch") {
     if (a.tool === "dispatch") return { ok: false, reason: "dispatch cannot call itself", notes };
-    if (!VERB_BY_NAME[a.tool]) return { ok: false, reason: `dispatch.tool "${String(a.tool).slice(0, 40)}" is not a desktop verb (verbs: ${VERBS.map((x) => x.name).join(", ")})`, notes };
+    if (!own(VERB_BY_NAME, String(a.tool))) return { ok: false, reason: `dispatch.tool "${String(a.tool).slice(0, 40)}" is not a desktop verb (verbs: ${VERBS.map((x) => x.name).join(", ")})`, notes };
   }
   return { ok: true, notes };
 }
@@ -468,6 +473,7 @@ function createVerbs(host, opts = {}) {
     }
     return r;
   }
+  const mainNote = (note) => note?.startsWith("the main window ") ? ` \u2014 read ${note}` : "";
   const containerOf = (c) => {
     if (typeof c !== "string" || !c.trim()) return {};
     const i = c.indexOf("/");
@@ -586,8 +592,8 @@ function createVerbs(host, opts = {}) {
     if (typeof r.why === "string") return refuseKeys(verb, t?.row ? `not_front: after the click the front window could not be read (${r.why}); nothing was ${did}` : `no_target: the front window could not be read (${r.why}); pass an address`, chars);
     const front = r;
     if (t?.row) {
-      const own = t.bind?.win ? { id: t.bind.win.ident, app: t.bind.win.app, th: t.bind.win.th } : lookOf();
-      if (!own || !sameWindow(front, own)) return refuseKeys(verb, `not_front: after the click the front window is ${JSON.stringify(front.app)}, not the window of ${t.row.ref}; nothing was ${did}`, chars);
+      const own2 = t.bind?.win ? { id: t.bind.win.ident, app: t.bind.win.app, th: t.bind.win.th } : lookOf();
+      if (!own2 || !sameWindow(front, own2)) return refuseKeys(verb, `not_front: after the click the front window is ${JSON.stringify(front.app)}, not the window of ${t.row.ref}; nothing was ${did}`, chars);
       if (want && !sameAppName(front.app, want)) return refuseKeys(verb, `not_front: the front application is ${JSON.stringify(front.app)}, not ${JSON.stringify(want)} (the application you named with app); nothing was ${did}`, chars);
       const lk = lookOf();
       return { front, scan: !!lk && sameWindow(front, lk), typed: !!typedLook && sameWindow(front, typedLook) };
@@ -657,8 +663,8 @@ note: ${w.note}` : ""}${/^x11/i.test(w.backend) ? "\nnote: minimised windows are
       const limit = Math.max(1, Math.min(500, Number.isFinite(a.limit) ? Math.floor(a.limit) : 20));
       const detail = a.detail ?? "standard";
       const shown = rows.slice(0, limit);
-      const head = `scan ${s.app || "?"} \u2014 ${JSON.stringify(s.window)} \u2014 ${s.level === "windows" ? `${s.total} native windows (no element tree on ${osName(bname())} yet: rows are windows)` : `${s.total} elements`}, ${rows.length} match${s.partial ? " (PARTIAL: the scan hit its time budget; scope it with container / filter)" : ""} \u2014 ${s.ms} ms \u2014 state ${s.state_id}`;
-      return ok([head, ...shown.map((r) => fmtRow(r, detail)), ...rows.length > shown.length ? [`+${rows.length - shown.length} more (raise limit, or filter)`] : []].join("\n") + (s.note ? `
+      const head = `scan ${s.app || "?"} \u2014 ${JSON.stringify(s.window)} \u2014 ${s.level === "windows" ? `${s.total} native windows (no element tree on ${osName(bname())} yet: rows are windows)` : `${s.total} elements`}, ${rows.length} match${s.partial ? " (PARTIAL: the scan hit its time budget; scope it with container / filter)" : ""} \u2014 ${s.ms} ms \u2014 state ${s.state_id}${mainNote(s.note)}`;
+      return ok([head, ...shown.map((r) => fmtRow(r, detail)), ...rows.length > shown.length ? [`+${rows.length - shown.length} more (raise limit, or filter)`] : []].join("\n") + (s.note && !mainNote(s.note) ? `
 note: ${s.note}` : ""));
     },
     async snapshot(a) {
@@ -666,7 +672,7 @@ note: ${s.note}` : ""));
       const s = await doScan("snapshot", c);
       const cap = Math.max(1, Math.min(2e3, Number.isFinite(a.maxNodes) ? Math.floor(a.maxNodes) : 400));
       const shown = s.rows.slice(0, cap);
-      return ok([`snapshot ${s.app || "?"} \u2014 ${JSON.stringify(s.window)} \u2014 ${s.rows.length} rows${s.level === "windows" ? " (windows: no element tree yet)" : ""} \u2014 state ${s.state_id}`, ...shown.map((r) => fmtRow(r, "quick")), ...s.rows.length > cap ? [`+${s.rows.length - cap} more (raise maxNodes)`] : [], ...s.note ? [`note: ${s.note}`] : []].join("\n"));
+      return ok([`snapshot ${s.app || "?"} \u2014 ${JSON.stringify(s.window)} \u2014 ${s.rows.length} rows${s.level === "windows" ? " (windows: no element tree yet)" : ""} \u2014 state ${s.state_id}${mainNote(s.note)}`, ...shown.map((r) => fmtRow(r, "quick")), ...s.rows.length > cap ? [`+${s.rows.length - cap} more (raise maxNodes)`] : [], ...s.note && !mainNote(s.note) ? [`note: ${s.note}`] : []].join("\n"));
     },
     async get_content(a) {
       const max = Math.max(100, Math.min(2e5, Number.isFinite(a.maxLength) ? Math.floor(a.maxLength) : 5e4));
@@ -893,8 +899,8 @@ ${txt.length > max ? `${txt.slice(0, max)}
       if (memoFile) saveMemo(memo);
     }
     if (lastPre && !r.isError) r.content = [...r.content, { type: "text", text: `preflight: ${JSON.stringify(lastPre)}` }];
-    const own = r.content.filter((p) => p.type === "text").map((p) => p.text).join("\n");
-    const more = [...new Set(extras)].filter((t) => !own.includes(t));
+    const own2 = r.content.filter((p) => p.type === "text").map((p) => p.text).join("\n");
+    const more = [...new Set(extras)].filter((t) => !own2.includes(t));
     const add = [...chk.notes.length && !r.isError ? [`note: ${chk.notes.join("; ")}`] : [], ...more.length ? [more.join("\n").slice(0, 600)] : []];
     if (add.length) r.content = [...r.content, ...add.map((t) => ({ type: "text", text: t }))];
     return r;
@@ -947,4 +953,4 @@ export {
   verbsEnabled,
   registerVerbTools
 };
-//# sourceMappingURL=chunk-Q2K74OXL.js.map
+//# sourceMappingURL=chunk-YKAOWSYK.js.map

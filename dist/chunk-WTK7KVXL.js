@@ -1,3 +1,7 @@
+import {
+  own
+} from "./chunk-DAFMYE6V.js";
+
 // src/backends/native-core-protocol.ts
 import { deflateSync } from "node:zlib";
 var NATIVE_CORE_PROTOCOL_VERSION = 1;
@@ -106,7 +110,7 @@ var CORE_REASONS = {
 var CORE_UNKNOWN_OUTCOME = "the outcome is UNKNOWN: read again before repeating, do not retry blindly";
 var CORE_WORDS_DROPPED = "(the core's own words were dropped: they could not be made safe)";
 var NOT_RETRYABLE = "the core refused and nothing says it may be retried";
-var coreReason = (code) => Object.hasOwn(CORE_REASONS, code) ? CORE_REASONS[code] : void 0;
+var coreReason = (code) => own(CORE_REASONS, code);
 function refusalOf(what, e, clean2 = (s) => s) {
   const code = codeOf(e, clean2);
   try {
@@ -159,8 +163,8 @@ function wordedRefusal(what, code, e, clean2) {
   const say = unknown ? CORE_UNKNOWN_OUTCOME : coreReason(code) ?? NOT_RETRYABLE;
   return new CoreRefusal(`${code}: ${say} \u2014 ${head}: ${msg}${tail}`, code, e.data);
 }
-function noResult(what) {
-  return new CoreRefusal(`no_result: the core said ok and gave no result: the outcome is unknown; read again before repeating, do not retry blindly (${what})`, "no_result");
+function noResult(what, act) {
+  return new CoreRefusal(`no_result: the core said ok and gave no result: the outcome is unknown; read again before repeating, do not retry blindly (${what})${act ? ". The act may or may not have happened: scan before repeating." : ""}`, "no_result");
 }
 var SCRUB_MAX_TEXT = 1e5;
 var WORD_CHAR = /[\p{L}\p{N}_]/u;
@@ -326,11 +330,11 @@ function coreKey(combo) {
   const raw = parts.pop() ?? "";
   const modifiers = [];
   for (const w of parts) {
-    const m = MODS[w.toLowerCase()];
+    const m = own(MODS, w.toLowerCase());
     if (!m) throw new Error(`"${w}" in "${combo}" is not a modifier (ctrl, shift, alt, cmd)`);
     if (!modifiers.includes(m)) modifiers.push(m);
   }
-  const key = [...raw].length === 1 ? raw : NAMED[raw.toLowerCase()];
+  const key = [...raw].length === 1 ? raw : own(NAMED, raw.toLowerCase());
   if (!key) throw new Error(`${/^f\d{1,3}$/i.test(raw) ? `the key "${raw}"` : `that is not a key name (${[...raw].length} characters); it`} is not available on the native core backend (a single character, Return, Tab, Escape, arrows, Page_Up, Page_Down, Home, End, F1 to F12, space, BackSpace, Delete). Text is sent with {action:"type", text} (or paste), not with key. Nothing was sent.`);
   return { key, modifiers };
 }
@@ -447,4 +451,4 @@ export {
   pngFromBgrx,
   NATIVE_CORE_CAPABILITIES
 };
-//# sourceMappingURL=chunk-VN7ZNZIH.js.map
+//# sourceMappingURL=chunk-WTK7KVXL.js.map

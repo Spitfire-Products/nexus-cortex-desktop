@@ -1,17 +1,17 @@
 import {
   windowsBackend
-} from "./chunk-K2PCBSLB.js";
+} from "./chunk-EKAEAZ3H.js";
 import {
   nativeCoreBackend,
   nativeCoreLever
-} from "./chunk-VVHBL2FS.js";
+} from "./chunk-KZRIGSAX.js";
 import {
   CORE_REASONS,
   CORE_UNKNOWN_OUTCOME,
   CoreRefusal,
   coreKeys,
   isPrintableKey
-} from "./chunk-VN7ZNZIH.js";
+} from "./chunk-WTK7KVXL.js";
 import {
   RunawayGuard,
   appendLedger,
@@ -52,7 +52,7 @@ import {
   diffState,
   isDialogWin,
   mergeLight
-} from "./chunk-DSMF4WN3.js";
+} from "./chunk-2I2VFX4M.js";
 import {
   AX,
   SETUP_COMMAND,
@@ -72,12 +72,12 @@ import {
   saveDirs,
   simulatedDialogRows,
   windowsRefusalText
-} from "./chunk-VMFQSZQF.js";
+} from "./chunk-S6BBHKYN.js";
 import {
   compileProgram,
   humanLabel,
   runProgram
-} from "./chunk-IMZY2UQR.js";
+} from "./chunk-SEFIV3RA.js";
 import {
   fromRequest
 } from "./chunk-TK6Q77J4.js";
@@ -94,7 +94,10 @@ import {
   parseMenuList,
   substitute,
   validateScript
-} from "./chunk-X4BAL5BW.js";
+} from "./chunk-Z3QIS36H.js";
+import {
+  own
+} from "./chunk-DAFMYE6V.js";
 import {
   AxWindowsError,
   JXA_WINDOWS_SYSTEM_EVENTS,
@@ -230,7 +233,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.16.2";
+var VERSION = "0.16.3";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -346,7 +349,7 @@ var MOD_ALIASES = {
 function parseCombo(combo) {
   const parts = combo.trim().split("+").map((s) => s.trim()).filter(Boolean);
   const key = parts.pop() ?? "";
-  const mods = parts.map((m) => MOD_ALIASES[m.toLowerCase()] ?? m.toLowerCase());
+  const mods = parts.map((m) => own(MOD_ALIASES, m.toLowerCase()) ?? m.toLowerCase());
   return { mods, key };
 }
 var MAC_KEYCODES = {
@@ -387,16 +390,16 @@ var MAC_KEYCODES = {
 };
 function macKeyScript(combo) {
   const { mods, key } = parseCombo(combo);
-  const using = mods.filter((m) => m !== "fn").map((m) => ({ cmd: "command down", ctrl: "control down", alt: "option down", shift: "shift down" })[m]).filter(Boolean);
+  const using = mods.filter((m) => m !== "fn").map((m) => own({ cmd: "command down", ctrl: "control down", alt: "option down", shift: "shift down" }, m)).filter(Boolean);
   const u = using.length ? ` using {${using.join(", ")}}` : "";
-  const code = MAC_KEYCODES[key.toLowerCase().replace(/[\s-]/g, "_")] ?? MAC_KEYCODES[key.toLowerCase().replace(/[\s_-]/g, "")];
+  const code = own(MAC_KEYCODES, key.toLowerCase().replace(/[\s-]/g, "_")) ?? own(MAC_KEYCODES, key.toLowerCase().replace(/[\s_-]/g, ""));
   if (code !== void 0) return `tell application "System Events" to key code ${code}${u}`;
   if ([...key].length !== 1) throw new Error(`unknown key "${key}" (use a single character or a named key: Return, Tab, Escape, Up, F5, Page_Down \u2026)`);
   return `tell application "System Events" to keystroke ${asLiteral(key)}${u}`;
 }
 function xdoKey(combo) {
   const { mods, key } = parseCombo(combo);
-  const xm = mods.map((m) => ({ cmd: "super", ctrl: "ctrl", alt: "alt", shift: "shift" })[m] ?? m);
+  const xm = mods.map((m) => own({ cmd: "super", ctrl: "ctrl", alt: "alt", shift: "shift" }, m) ?? m);
   const named = {
     enter: "Return",
     return: "Return",
@@ -415,7 +418,7 @@ function xdoKey(combo) {
     left: "Left",
     right: "Right"
   };
-  return [...xm, named[key.toLowerCase()] ?? key].join("+");
+  return [...xm, own(named, key.toLowerCase()) ?? key].join("+");
 }
 function asLiteral(s) {
   return s.split("\n").map((l) => `"${l.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(" & return & ");
@@ -1511,8 +1514,8 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
       const v = [...xs].sort((x, y) => x - y);
       return v[Math.min(v.length - 1, Math.floor(p * v.length))];
     };
-    const by = {};
-    const classes = {};
+    const by = /* @__PURE__ */ Object.create(null);
+    const classes = /* @__PURE__ */ Object.create(null);
     for (const r of rows) {
       const k = r.action ?? "?";
       const b = by[k] ??= { n: 0, err: 0, ms: [] };
@@ -1774,8 +1777,8 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
     if (!backend.windowStack) return { owner: null, why: `this backend cannot read the window stack (${backend.name})` };
     try {
       const stack = stackToPx(await backend.windowStack(), g.f);
-      const own = pickOwner(wid ? stack.filter((w) => w.id === wid) : stack, app, windowTitle);
-      return own ? { owner: { ...own, ident: tagId(idKindFor(backend.name, "stack"), own.id) } } : { owner: null, why: `no window of ${JSON.stringify(app)} was in the window stack at scan time` };
+      const own2 = pickOwner(wid ? stack.filter((w) => w.id === wid) : stack, app, windowTitle);
+      return own2 ? { owner: { ...own2, ident: tagId(idKindFor(backend.name, "stack"), own2.id) } } : { owner: null, why: `no window of ${JSON.stringify(app)} was in the window stack at scan time` };
     } catch (e) {
       return { owner: null, why: `the window stack could not be read at scan time: ${String(e?.message ?? e).slice(0, 80)}` };
     }
@@ -2029,6 +2032,7 @@ ${el.aid}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : !el.
   }
   const typeGuardOn = process.env.NEXUS_BROWSER_DESKTOP_TYPE_GUARD !== "0";
   let shotFront = null;
+  let elementSeen = null;
   async function frontSignature() {
     const parts = [];
     const windowReadable = !backend.state ? false : await policy.known([AX, autoReq(SYSTEM_EVENTS)]);
@@ -2158,6 +2162,7 @@ ${el.aid}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : !el.
     const named = [typeof a.app === "string" && a.app ? a.app : "", typeof a.window === "string" && a.window ? a.window : ""].filter(Boolean);
     if (!want && !named.length && a.allow_front_change === true) return;
     if (!want && !named.length && byElement(a)) return;
+    if (!want && !named.length && a._element) return;
     if (!want && !named.length && a._in_script && a._focus_set && a.action !== "set_value") return;
     let cur = await frontSignature();
     const say = (why) => new Error(`${what} refused: ${why}. The front window is "${cur ?? "unknown (this backend cannot read it)"}"; nothing was sent. Take a screenshot (it records the front window), focus the target (focus_window), or pass expect_front=<regex> / app / window (+ focus_first:true) or allow_front_change:true.`);
@@ -2193,8 +2198,9 @@ ${el.aid}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : !el.
     }
     if (a.allow_front_change === true || !cur) return;
     if (a._in_script && a._focus_set) return;
-    if (!shotFront) throw say("no front-window reference exists in this process yet, so the keys could land in any application");
-    if (cur !== shotFront) throw say(`the front window changed since your last screenshot (was "${shotFront}")`);
+    const elem = elementSeen && !a._in_script ? new Error(`${what} refused: the last element action brought no window to the front. First call focus_window app: ${JSON.stringify(elementSeen.app)}${elementSeen.title ? ` title: ${JSON.stringify(elementSeen.title.slice(0, 60))}` : ""}, then send this again. The front window is "${cur}"; nothing was sent.`) : null;
+    if (!shotFront) throw elem ?? say("no front-window reference exists in this process yet, so the keys could land in any application");
+    if (cur !== shotFront) throw elem ?? say(`the front window changed since your last screenshot (was "${shotFront}")`);
   }
   async function statePermitted() {
     if (await policy.known([AX, autoReq(SYSTEM_EVENTS)])) return true;
@@ -2981,11 +2987,12 @@ ${v.line}` : ""}`;
       return false;
     }
   }
-  async function findElement(c) {
+  async function findElement(c, at = {}) {
     if (!backend.axScan) throw new Error(AX_ONLY);
-    const tree = await backend.axScan({ max: 250, depth: 12, budget_ms: 6e3 });
+    const tree = await backend.axScan({ ...at, max: 250, depth: 12, budget_ms: 6e3 });
     lastScan = { ...tree, at: Date.now() };
     persist(axScanFile, lastScan);
+    if (at.app && !tree.app.toLowerCase().includes(at.app.toLowerCase())) throw new Error(`the scan asked for ${JSON.stringify(at.app.slice(0, 40))} answered with a window of ${JSON.stringify(tree.app.slice(0, 40))}: nothing was sent`);
     const want = c.label.toLowerCase(), role = c.role?.toLowerCase().replace(/^ax/, "");
     const cand = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().replace(/ax/g, "").includes(role) : true) && (el.w > 0 || el.h > 0 || !role));
     const text = (el) => [el.t, el.d].map((x) => (x ?? "").toLowerCase());
@@ -2993,26 +3000,43 @@ ${v.line}` : ""}`;
     return hit ? { ref: refOf(hit.el, hit.i), el: hit.el } : null;
   }
   async function resolveRef(a) {
-    const hit = await findElement({ role: a.role, label: String(a.label) });
+    const sw = a._target;
+    const at = !gated ? {} : sw ? sw.id ? { id: sw.id } : { app: sw.app } : { ...typeof a.app === "string" && a.app ? { app: a.app } : {}, ...typeof a.window === "string" && a.window || typeof a.window === "number" ? { window: a.window } : {} };
+    const hit = await findElement({ role: a.role, label: String(a.label) }, at);
+    if (!hit && (at.app || at.window !== void 0 || at.id)) throw new Error(`no element with that label in the window of ${JSON.stringify(String(lastScan?.app ?? "").slice(0, 40))} that was read; nothing was sent (scan lists what is there)`);
     if (!hit) throw new Error(`no element ${a.role ? `${a.role} ` : ""}${JSON.stringify(a.label)} in the front window (scan lists what is there)`);
     return hit.ref;
   }
+  const inWindow = (a) => gated && !a._target && lastScan && (typeof a.app === "string" && a.app || a.window !== void 0 && a.window !== "") ? ` \u2014 in ${lastScan.where ?? `the window ${JSON.stringify(String(lastScan.window).replace(/[\u0000-\u001f]+/g, " ").slice(0, 60))} of ${JSON.stringify(String(lastScan.app).slice(0, 40))}`}` : "";
+  const naming = (e, where) => {
+    if (where && e instanceof Error) e.message += where.replace(" \u2014 in ", " (in ") + ")";
+    return e;
+  };
+  const takesText = (el) => /^(AX)?(TextField|TextArea|SearchField|SecureTextField|ComboBox)$/.test(el.r) || /SecureTextField|SearchField/.test(el.sr ?? "") || !!el.st?.includes("editable");
   async function writeElement(a) {
     const text = (t) => ({ type: "text", text: t });
     if (!backend.axAct) throw new Error(AX_ONLY);
     if (typeof a.text !== "string") throw new Error("set_value needs text");
-    if (!a.ref && a.label) a = { ...a, ref: await resolveRef(a) };
+    let where = "";
+    if (!a.ref && a.label) {
+      const ref = await resolveRef(a);
+      where = inWindow(a);
+      a = { ...a, ref };
+    }
     const el = refEl(a.ref);
     const insert = a.insert === true;
     if (insert && !gated) throw new Error("set_value insert:true (text at the caret, nothing cleared) is on the native core backend only: nothing was sent. Without it, set_value replaces the value and type writes at the caret.");
-    const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: insert ? "insert" : "set", value: a.text });
-    if (gated && r.note?.startsWith("read back failed")) return { content: [text(`${insert ? "inserted" : "set"} ${a.text.length} chars ${insert ? "into" : "on"} ${a.ref} \u2014 ${r.note}: scan and check before doing it again`)] };
+    const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: insert ? "insert" : "set", value: a.text }).catch((e) => {
+      throw naming(e, where);
+    });
+    const mine = gated && a._in_script ? { byRef: String(a.ref), elementAct: true } : {};
+    if (gated && r.note?.startsWith("read back failed")) return { content: [text(`${insert ? "inserted" : "set"} ${a.text.length} chars ${insert ? "into" : "on"} ${a.ref} \u2014 ${r.note}: scan and check before doing it again${where}`)], ...mine };
     if (insert) {
       const back = r.v.includes(a.text) ? "read back: the value holds the inserted text" : r.vc ? `read back: ${cutNote(r)}, so the inserted text cannot be checked there` : `read back: the inserted text is NOT in the value (${r.v.length} chars): scan and check before inserting again`;
-      return { content: [text(`inserted ${a.text.length} chars into ${a.ref} at the caret, nothing cleared \u2014 ${back}`)] };
+      return { content: [text(`inserted ${a.text.length} chars into ${a.ref} at the caret, nothing cleared \u2014 ${back}${where}`)], ...mine };
     }
     const okv = r.vc ? r.vc === [...a.text].length && a.text.startsWith(r.v) : r.v === a.text;
-    return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) \u2014 read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ""}` : `set ${a.ref}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) \u2014 the field may reformat or refuse direct set; use fill_field instead`)], ...okv ? {} : { isError: true } };
+    return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) \u2014 read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ""}` : `set ${a.ref}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) \u2014 the field may reformat or refuse direct set; use fill_field instead`), ...where ? [text(where.replace(/^ — /, ""))] : []], ...okv ? {} : { isError: true }, ...mine };
   }
   async function act(a) {
     const t0 = Date.now();
@@ -3250,7 +3274,7 @@ ${hotkeyCatalog(platformOf(a))}` }] };
       case "scan": {
         if (!backend.axScan) throw new Error(AX_ONLY);
         const ts = Date.now();
-        const tree = await backend.axScan({ app: a.app, window: a.window, max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
+        const tree = await backend.axScan({ app: a.app, window: a.window, ...a._window_id ? { id: a._window_id } : {}, max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
         const took = Date.now() - ts;
         lastScan = { ...tree, at: Date.now() };
         persist(axScanFile, lastScan);
@@ -3328,7 +3352,7 @@ ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w >
         const role = f.role ? String(f.role).toLowerCase().replace(/^ax/, "") : null;
         if (backend.axScan) {
           const ts2 = Date.now();
-          const tree = await backend.axScan({ app: a.app, window: a.window, max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
+          const tree = await backend.axScan({ app: a.app, window: a.window, ...a._how ? { how: a._how } : {}, max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
           lastScan = { ...tree, at: Date.now() };
           persist(axScanFile, lastScan);
           const rows2 = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (f.interactive ? interactive(el) : true) && (role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().includes(role) : true) && (q2 ? `${el.t}
@@ -3337,13 +3361,13 @@ ${secure(el) ? "" : el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidd
           let winHits = [];
           if (a.windows_too && q2 && backend.state) winHits = (await verbWindows(g).catch(() => ({ rows: [] }))).rows.filter((x) => `${x.title}
 ${x.app}`.toLowerCase().includes(q2));
-          const own = await scanOwner(g, tree.app, tree.window, tree.wid);
-          let lookId = own.owner?.ident;
+          const own2 = await scanOwner(g, tree.app, tree.window, tree.wid);
+          let lookId = own2.owner?.ident;
           if (!lookId) {
             const fw = await frontWindowNow().catch(() => null);
             if (fw && !("why" in fw) && fw.id && appMatches(fw.app, tree.app) && (!fw.title || !tree.window || fw.title === tree.window) && (!tree.wid || fw.id.endsWith(`:${tree.wid}`))) lookId = fw.id;
           }
-          return { content: [text(JSON.stringify({ level: "elements", app: tree.app, window: tree.window, ...lookId ? { look_id: lookId } : {}, total: tree.els.length, ms: Date.now() - ts2, partial: !!tree.timed_out, rows: rows2, ...winHits.length ? { windows: winHits } : {}, ...tree.pick ? { note: tree.pick } : {}, owner: own.owner, ...own.why ? { owner_note: own.why } : {} }))] };
+          return { content: [text(JSON.stringify({ level: "elements", app: tree.app, window: tree.window, ...lookId ? { look_id: lookId } : {}, total: tree.els.length, ms: Date.now() - ts2, partial: !!tree.timed_out, rows: rows2, ...winHits.length ? { windows: winHits } : {}, ...tree.pick ? { note: tree.pick } : {}, owner: own2.owner, ...own2.why ? { owner_note: own2.why } : {} }))] };
         }
         const ts = Date.now();
         const w = await verbWindows(g);
@@ -3425,6 +3449,9 @@ ${hotkeyCatalog(platformOf(a))}`)] };
         winBad = new Set(r ? r.bad.keys() : []);
       }
     }
+    const hold = typeof a._hold === "function" ? a._hold : null;
+    if (hold && a.ref && !a.coordinate && /_click$/.test(a.action) && !refEl(a.ref).e) throw new CoreRefusal("disabled: the element is disabled; scan again or choose another", "disabled");
+    if (hold) await hold(/^(left_click|right_click|middle_click|double_click|triple_click|mouse_move|left_click_drag|scroll|fill_field)$/.test(a.action) ? a.coordinate ? toScreen(a.coordinate, g) : a.ref ? toScreen(centerPx(refEl(a.ref), g), g) : void 0 : void 0, a._partial === true);
     await frontGuard(a);
     await preflightGate(a, g);
     switch (a.action) {
@@ -3461,11 +3488,18 @@ ${hotkeyCatalog(platformOf(a))}`)] };
         const button = a.action === "right_click" ? "right" : a.action === "middle_click" ? "middle" : "left";
         const n = a.action === "double_click" ? 2 : a.action === "triple_click" ? 3 : 1;
         const target = gated && !a.coordinate && a.ref ? refEl(a.ref) : null;
+        if (target && !target.e) throw new CoreRefusal("disabled: the element is disabled; scan again or choose another", "disabled");
+        const named = target ? `${a.action} on ${target.r.replace(/^AX/, "")} ${JSON.stringify((target.t || target.d || "").slice(0, 80))} [${a.ref}]` : "";
+        if (target && a._in_script && a.action === "left_click" && backend.axAct) {
+          const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: target.p, act: "press" });
+          return { ...await after(`${named} via ${r.note}`), byRef: String(a.ref), elementAct: true };
+        }
         const p = a.coordinate ? toScreen(a.coordinate, g) : a.ref ? toScreen(centerPx(refEl(a.ref), g), g) : await backend.cursor();
         await backend.click(p, button, n);
         await verifyAt(p, a.action);
         const front = a.report_front && backend.frontApp ? ` \u2014 frontmost app: ${await backend.frontApp().catch(() => "?")}` : "";
-        return after(target ? `${a.action} on ${target.r.replace(/^AX/, "")} ${JSON.stringify((target.t || target.d || "").slice(0, 80))} [${a.ref}]${front}` : `${a.action} at [${a.coordinate ?? "cursor"}]${front}`);
+        const clicked = await after(target ? `${named}${front}` : `${a.action} at [${a.coordinate ?? "cursor"}]${front}`);
+        return target && a._in_script ? { ...clicked, byRef: String(a.ref) } : clicked;
       }
       case "left_click_drag": {
         const e = toScreen(a.coordinate, g);
@@ -3494,6 +3528,7 @@ ${hotkeyCatalog(platformOf(a))}`)] };
         let ret = "";
         if (enter) {
           await sleep(180);
+          await hold?.(void 0, true);
           try {
             await backend.key("Return");
           } catch (e) {
@@ -3508,7 +3543,11 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       case "key": {
         if (typeof a.text !== "string" || !a.text) throw new Error('key needs text, e.g. "Return", "cmd+space", "ctrl+shift+t"');
         const k = await guestKey(a.text, a.guest_keys);
-        await backend.key(k.combo);
+        const combos = hold ? k.combo.trim().split(/\s+/) : [k.combo];
+        for (const [i, c] of combos.entries()) {
+          if (i) await hold(void 0, true);
+          await backend.key(c);
+        }
         return after(`pressed ${k.combo}${k.note}`);
       }
       case "fill_field": {
@@ -3516,15 +3555,26 @@ ${hotkeyCatalog(platformOf(a))}`)] };
         const sel = a.select ?? "triple_click";
         await backend.click(p, "left", sel === "double_click" ? 2 : sel === "triple_click" ? 3 : 1);
         await verifyAt(p, "fill_field");
+        const still = async () => {
+          await hold?.(void 0, true);
+        };
         if (a.escape_first) {
           await sleep(120);
+          await still();
           await backend.key("Escape");
           await sleep(120);
         }
+        if (sel === "select_all" || a.escape_first && sel !== "none") await still();
         if (sel === "select_all" || a.escape_first && sel !== "none") await backend.key((await guestKey(a.select_all_key ?? (backend.name.startsWith("macos") ? "cmd+a" : "ctrl+a"), a.guest_keys)).combo);
-        if (typeof a.text === "string" && a.text.length) await backend.type(a.text, { via: a.type_via, charDelayMs: a.char_delay_ms, pasteKey: a.paste_key });
+        if (typeof a.text === "string" && a.text.length) {
+          await still();
+          await backend.type(a.text, { via: a.type_via, charDelayMs: a.char_delay_ms, pasteKey: a.paste_key });
+        }
         const commit = typeof a.commit_key === "string" && !/^(none|)$/i.test(a.commit_key.trim()) ? a.commit_key : null;
-        if (commit) await backend.key(commit);
+        if (commit) {
+          await still();
+          await backend.key(commit);
+        }
         if (a._no_zoom) {
           if (typeof a.settle_ms === "number") await sleep(Math.max(0, Math.min(5e3, a.settle_ms)));
           return { content: [text(`filled field at [${a.coordinate}] (${sel}${a.escape_first ? " + Escape" : ""}, ${a.text?.length ?? 0} chars${a.type_via === "paste" ? " via paste" : a.char_delay_ms ? ` @${a.char_delay_ms} ms/char` : ""}${commit ? `, then ${commit}` : ", no commit key"}) \u2014 no zoom in run (add: zoom X1,Y1,X2,Y2 or shot region=\u2026 to verify)`)] };
@@ -3554,9 +3604,16 @@ ${hotkeyCatalog(platformOf(a))}`)] };
       }
       case "press": {
         if (!backend.axAct) throw new Error(AX_ONLY);
-        if (!a.ref && a.label) a = { ...a, ref: await resolveRef(a) };
+        let where = "";
+        if (!a.ref && a.label) {
+          const ref = await resolveRef(a);
+          where = inWindow(a);
+          a = { ...a, ref };
+        }
         const el = refEl(a.ref);
-        const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: "press" });
+        const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: "press" }).catch((e) => {
+          throw naming(e, where);
+        });
         if (!r.ok) {
           const [cx, cy] = centerPx(el, g);
           const p = toScreen([cx, cy], g);
@@ -3564,7 +3621,8 @@ ${hotkeyCatalog(platformOf(a))}`)] };
           await verifyAt(p, "press");
           return after(`pressed ${a.ref} by clicking its center (${r.note})`);
         }
-        return after(`pressed ${a.ref} (${el.r.replace(/^AX/, "")} ${JSON.stringify(el.t || el.d)}) via ${gated ? r.note : "AXPress"}`);
+        const pressed = await after(`pressed ${a.ref} (${el.r.replace(/^AX/, "")} ${JSON.stringify(el.t || el.d)}) via ${gated ? r.note : "AXPress"}${where}`);
+        return gated && a._in_script ? { ...pressed, byRef: String(a.ref), elementAct: true } : pressed;
       }
       case "set_value":
         return writeElement(a);
@@ -3626,14 +3684,117 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
         }, Math.max(2e3, Math.floor(leaseTtlMs / 4))) : null;
         let focusSet = false;
         const FOCUSING = /^(left_click|right_click|middle_click|double_click|triple_click|left_click_drag|focus_window|launch|menu|hotkey|press|fill_field|shortcut|osa|macshortcut|guest_focus)$/;
+        let onElement = null;
+        const core = gated ? backend : null;
+        let target = null, before = 0, lastElement = false;
+        const notes = /* @__PURE__ */ new Map();
+        const note = (n, t) => {
+          const l = notes.get(n) ?? [];
+          if (!l.includes(t)) notes.set(n, [...l, t]);
+        };
+        const called = (t) => `${t.app.slice(0, 40)}${t.title ? ` ${JSON.stringify(t.title.replace(/[\u0000-\u001f]+/g, " ").slice(0, 60))}` : ""}`;
+        const take = (t, n, read) => {
+          if (!target || target.id !== t.id || target.app !== t.app) note(n, `${target ? "the script's window is now" : "the script's window:"} ${called(t)}${read ? ` (read ${read})` : ""}`);
+          if (target && target.id !== t.id) onElement = null;
+          target = t;
+        };
+        const scanned = async () => {
+          const sc = ensureScan();
+          const t = await core.windowOf({ ...sc.coreId ? { id: sc.coreId } : {}, app: sc.app, title: sc.window });
+          sc.coreId = t.id;
+          return t;
+        };
+        const firstIsRef = (steps) => {
+          for (const st of steps) {
+            if (st.kind === "if") {
+              const v = firstIsRef(st.then) ?? firstIsRef(st.else);
+              if (v !== null) return v;
+              continue;
+            }
+            if (st.kind !== "act") continue;
+            if (/^(scan|focus_window|launch)$/.test(st.action)) return false;
+            if (fromRequest(st.req).ref) return true;
+          }
+          return null;
+        };
+        let fromHeld = !!core && firstIsRef(runnable.steps) === true;
+        const start = async (n) => {
+          if (!fromHeld) return;
+          fromHeld = false;
+          if (ensureScan()) take(await scanned(), n);
+        };
+        const holder = (n) => async (point2, partial) => {
+          const h = await core.holdWindow(target, { point: point2, partial });
+          target = h.w;
+          if (h.brought) {
+            note(n, `brought ${called(h.w)} to the front first`);
+            audit({ action: "focus_window", via: "script", ms: 0, ok: true, ...coreFields(coreClient?.current()) });
+          }
+        };
         const io = {
           async act(step) {
             const t1 = Date.now(), action = step.action, args = fromRequest(step.req);
             try {
               await dialogGate(action);
-              const r = await act({ screenshot: false, ...fixedMode ? { settle_ms: 150 } : {}, _in_script: true, _focus_set: focusSet, ...a.expect_front ? { expect_front: a.expect_front } : {}, ...!fillZoom ? { _no_zoom: true } : {}, ...args });
-              if (FOCUSING.test(action) || action === "key" && !keyNeedsGuard(args.text)) focusSet = true;
+              if (core) await start(step.n);
+              let enter = false;
+              if (onElement && action === "type" && !args.ref) {
+                const after2 = `type after ${onElement.verb} ${onElement.ref}`;
+                if (onElement.moved) throw new Error(`${after2} and ${onElement.moved}: the focus may be elsewhere; give a ref or use set_value. Nothing was typed.`);
+                if (onElement.scan !== lastScan) throw new Error(`${after2}: the window was scanned again since; give a ref or use set_value. Nothing was typed.`);
+                if (!takesText(refEl(onElement.ref))) throw new Error(`${after2}: the element takes no text; give a ref or use set_value`);
+                args.ref = onElement.ref;
+                if (target) {
+                  if (backend.name.startsWith("macos") && /[\r\n]$/.test(String(args.text)) && String(args.text).replace(/[\r\n]+$/, "")) {
+                    args.text = String(args.text).replace(/[\r\n]+$/, "");
+                    enter = true;
+                  }
+                  if (args.press_enter === true) enter = true;
+                  if (enter) delete args.press_enter;
+                }
+              }
+              let kind = "read";
+              let extra = {};
+              if (core) {
+                kind = /^(screenshot|shot|zoom|wait)$/.test(action) || action === "menu" && !backend.menuInvoke || action === "shortcut" && !backend.shortcutSet ? "read" : action === "scan" ? "scan" : action === "focus_window" || action === "launch" ? "name" : action === "press" || action === "set_value" || action === "left_click" && args.ref && !args.coordinate || action === "type" && args.ref ? "element" : "front";
+                if (args.ref && !target && ensureScan()) take(await scanned(), step.n);
+                const t2 = target;
+                if (t2 && (kind === "element" || kind === "front")) {
+                  if (args.ref) {
+                    const sc = ensureScan();
+                    if (!sc || !t2.id || sc.coreId !== t2.id) throw new CoreRefusal(`no_target: ${String(args.ref).slice(0, 12)} is not from a scan of the script's window (${called(t2)}): scan it first; nothing was sent`, "no_target");
+                  }
+                  if (kind === "element") {
+                    const w = (await core.holdWindow(t2, { bring: false })).w;
+                    target = w;
+                    extra = { _target: w, _element: true, ...enter ? { _hold: holder(step.n) } : {} };
+                  } else extra = { _hold: holder(step.n), _focus_set: true };
+                } else if (t2 && kind === "scan" && !args.app && args.window === void 0 && !await core.frontIsOf(t2)) {
+                  extra = t2.id ? { _window_id: t2.id } : { app: t2.app };
+                }
+              }
+              const stepArgs = { screenshot: false, ...fixedMode ? { settle_ms: 150 } : {}, _in_script: true, _focus_set: focusSet, ...a.expect_front ? { expect_front: a.expect_front } : {}, ...!fillZoom ? { _no_zoom: true } : {} };
+              const r = await act({ ...stepArgs, ...args, ...extra });
+              if (!r.elementAct && (FOCUSING.test(action) || action === "key" && !keyNeedsGuard(args.text))) focusSet = true;
               if (r.isError) throw new Error(r.content?.[0]?.text ?? "failed");
+              if (r.byRef) {
+                if (action !== "type") onElement = { verb: step.display.split(" ")[0], ref: r.byRef, scan: lastScan };
+              } else if (/^(left_click|right_click|middle_click|double_click|triple_click|left_click_drag|focus_window|launch|fill_field)$/.test(action)) onElement = null;
+              else if (onElement && /^(key|hotkey|menu|shortcut|osa|macshortcut)$/.test(action)) onElement.moved = `${action === "osa" ? "an" : "a"} ${action} step`;
+              if (enter && !r.isError) {
+                const k = await act({ ...stepArgs, action: "key", text: "Return", _focus_set: true, _hold: holder(step.n), _partial: true });
+                if (k.isError) throw new Error(k.content?.[0]?.text ?? "failed");
+                if (onElement) onElement.moved = "a key step";
+              }
+              if (core) {
+                if (action === "scan" && (target || args.app || args.window !== void 0)) take(await scanned(), step.n, lastScan?.where);
+                else if (action === "focus_window") {
+                  const f = core.lastFocused();
+                  if (f) take(f, step.n);
+                } else if (action === "launch") take({ id: null, app: String(args.app), pid: null, title: "" }, step.n);
+                else if (!target && (kind === "front" || kind === "element")) before++;
+                if (kind === "front" || kind === "element") lastElement = kind === "element" && !enter;
+              }
               const frames = [];
               let t;
               for (const c of r.content ?? []) {
@@ -3666,7 +3827,9 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
           windows: () => backend.windows(),
           async element(c) {
             if (!backend.axScan) return null;
-            const hit = await findElement(c);
+            if (core) await start(0);
+            const t = target;
+            const hit = await findElement(c, t ? t.id ? { id: t.id } : { app: t.app } : {});
             return { found: !!hit, enabled: !!hit?.el.e };
           },
           hash: (r) => screenHash(r),
@@ -3703,7 +3866,16 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
         } finally {
           if (hb) clearInterval(hb);
         }
-        const lines = rep.steps.filter((r) => r.status !== "skipped").map((r) => r.status === "unknown" ? `${String(r.note).split(":")[0]} \u2014 ${r.label} ${r.display} \u2014 ${r.ms} ms \u2014 UNKNOWN \u2014 read again before repeating; the script stopped here \u2014 ${r.note}` : `${r.label} ${r.display}${r.kind === "if" || /^(wait_|scan|shot|zoom)/.test(r.kind) ? ` [${r.kind}]` : ""} \u2014 ${r.ms} ms${r.status === "ok" ? "" : ` \u2014 ${r.status.toUpperCase()}`}${r.note && (r.kind === "if" || r.kind.startsWith("wait_") || r.status !== "ok") ? ` \u2014 ${r.note}` : ""}`);
+        const lines = rep.steps.filter((r) => r.status !== "skipped").map((r) => r.status === "unknown" ? `${String(r.note).split(":")[0]} \u2014 ${r.label} ${r.display} \u2014 ${r.ms} ms \u2014 UNKNOWN \u2014 read again before repeating; the script stopped here \u2014 ${r.note}` : `${r.label} ${r.display}${r.kind === "if" || /^(wait_|scan|shot|zoom)/.test(r.kind) ? ` [${r.kind}]` : ""} \u2014 ${r.ms} ms${r.status === "ok" ? "" : ` \u2014 ${r.status.toUpperCase()}`}${r.note && (r.kind === "if" || r.kind.startsWith("wait_") || r.status !== "ok") ? ` \u2014 ${r.note}` : ""}`).map((line, i) => {
+          const n = notes.get(rep.steps.filter((r) => r.status !== "skipped")[i].n);
+          return n ? `${line} \u2014 ${n.join("; ")}` : line;
+        });
+        if (notes.has(0)) lines.unshift(notes.get(0).join("; "));
+        if (core && target && before) lines.push(`${before} input line(s) before the script's window was set went to the front window`);
+        if (core) {
+          const t = target;
+          elementSeen = lastElement && t ? { app: t.app, title: t.title } : null;
+        }
         const jsonPart = (extra) => text(`run-result ${JSON.stringify({ ok: rep.ok, ms: rep.ms, steps: rep.steps.map((r) => ({ n: r.n, label: r.label, kind: r.kind, status: r.status, ms: r.ms })), ...extra })}`);
         const parts = [];
         const framePart = (f) => [text(f.label ?? "frame"), img({ png: f.png, width: f.width, height: f.height })];
@@ -3747,6 +3919,10 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
         return after(`launched ${a.app}${v.now ? ` \u2014 front app now "${v.now}"${v.matched ? "" : " (not the name you gave \u2014 check)"}` : ""}`, true);
       }
       case "focus_window": {
+        if (gated && typeof a.window === "number") {
+          if (a.title) throw new Error("focus_window takes window: <number> or title, not both: nothing was focused");
+          return after(`focused ${await backend.focusListed({ ...a.app ? { app: a.app } : {}, window: a.window })}`, true);
+        }
         const w = a.app ?? a.window;
         const title = typeof a.title === "string" && a.title ? a.title : a.app && a.window ? a.window : void 0;
         if (!w) throw new Error("focus_window needs `window` (window id, title, or app name) \u2014 `app` also accepted");
@@ -3810,8 +3986,10 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
   async function handleCall(a0, opts, cap) {
     const t0 = Date.now();
     const argNotes = [];
-    const a = normalizeArgs(a0, argNotes);
-    if (typeof a?.window === "number" && !(gated && /^(scan|verb_scan)$/.test(a.action))) a.window = String(a.window);
+    const a = normalizeArgs(a0, argNotes, { internal: !!opts?.verb });
+    const numbered = gated && (/^(scan|verb_scan)$/.test(a?.action) || a?.action === "focus_window" && !!backend.focusListed || /^(press|set_value)$/.test(a?.action) && !!a.label && !a.ref);
+    if (typeof a?.window === "number" && !numbered) a.window = String(a.window);
+    if (gated && a?.action === "verb_scan" && opts?.verb) a._how = opts.verb;
     if (a._bind) a._pre = {};
     const bound = () => a._bind ? { state_id: a._bind.state_id, ...a._bind.state_id_given ? { state_id_given: a._bind.state_id_given } : {}, ref: a._bind.ref, ...typeof a._bind.acts === "number" ? { acts: a._bind.acts } : {}, preflight: summarizePreflight(a._pre), ...a._pre?.out ? { preflight_checks: a._pre.out } : {} } : {};
     const base = () => ({
@@ -3853,7 +4031,12 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
         return noteArgs(await decorate({ content: [{ type: "text", text: `desktop ${a.action} failed: ${m}` }], isError: true }));
       }
       if (opts?.strictRead && READ_ONLY_ACTIONS.test(a.action)) await guard(true);
+      if (gated && !/^(scan|verb_scan|focus_window|press|set_value|verb_gate|verb_refuse)$/.test(a.action)) backend.forgetList();
       const r = await act(a);
+      if (gated && !r.isError) {
+        if (a.action === "press" || a.action === "set_value" || a.action === "type" && byElement(a)) elementSeen = lastScan ? { app: lastScan.app, title: lastScan.window } : null;
+        else if (a.action !== "run" && (!READ_ONLY_ACTIONS.test(a.action) || a.action === "screenshot")) elementSeen = null;
+      }
       if (a._pre?.out && !r.isError) r.content = [...r.content, { type: "text", text: `preflight: ${JSON.stringify(a._pre.out)}` }];
       if (!r.isError) {
         const trip = await runawayAfter(a).catch(() => null);
@@ -3938,7 +4121,8 @@ PERCEPTION (macOS apps \u2014 nexus-sense scan/grab parity): scan {app?, window?
 Actions (Anthropic computer-use names): screenshot \xB7 info \xB7 left_click/right_click/middle_click/double_click/triple_click {coordinate} \xB7 mouse_move {coordinate} \xB7 left_click_drag {start_coordinate, coordinate} \xB7 scroll {coordinate?, scroll_direction, scroll_amount} (with a coordinate it scrolls the PANE UNDER THAT POINT \u2014 grids, lists, side panels) \xB7 fill_field {coordinate, text, select?, escape_first?, commit_key?, type_via?, char_delay_ms?} \u2014 PREFERRED for any input box, ONE call: click + select + type + commit, returns a zoom of the field. DATE/TIME FIELDS: never page through a calendar \u2014 fill_field on the field's text with the date in the format the field displays (escape_first:true if a calendar pops up, char_delay_ms 40\u201360, commit_key "Tab"; segmented pickers advance on '/' or Right) \xB7 type {text, type_via?: "paste", char_delay_ms?} (if characters drop or garble \u2014 VMs, remote desktops, legacy apps \u2014 use type_via:"paste", or char_delay_ms 40\u201380) \xB7 key {text: "Return" | "cmd+space" | "ctrl+shift+t", space-separated for a sequence} \xB7 cursor_position \xB7 wait {duration s} \xB7 zoom {region [x1,y1,x2,y2]} (read small text) \xB7 launch {app} (allow-listed) \xB7 windows (list) \xB7 focus_window {window} \xB7 stats {since_min?} (per-action counts, errors, p50/p95 ms from the audit log \u2014 attach to feedback).
 PERMISSIONS (0.13, macOS): macOS asks the app that hosts you (iTerm2, Terminal ...) for Accessibility, Screen Recording and, per target app, Automation. When nobody is at the keyboard (NEXUS_DESKTOP_UNATTENDED=1, or no terminal) an operation whose permission is not known-granted is REFUSED before it can raise a dialog, with the exact fix (the person runs setup-permissions once); the refusal is audited. The window list (windows) is read through the Accessibility API and needs Accessibility only (no Automation). A refused list is an error whose text starts with "windows: not permitted \u2014"; a list that could not be read (Accessibility refused every app, or the listing failed) is an error too, and an app that did not answer is named in a "WINDOW LIST INCOMPLETE: app ..." line after the windows. None of these is "no windows": "(no windows \u2014 ...)" is printed only when Accessibility answered for every app, and cleanup refuses to claim nothing is left when the list is unreadable. A macOS permission dialog already on screen is reported ("a macOS permission dialog is open: \u2026") and mutating actions wait \u2014 you never click Allow. info shows unattended + host_app. focus_window {app, title} raises the window whose title contains title (iTerm2 / Terminal windows share one process). type {text, press_enter:true} sends Return as its own key event and says so. screenshot / zoom {save:true | path:"name.png"} writes the PNG under the home screenshots folder (or NEXUS_DESKTOP_SAVE_DIRS) and returns the file name (return_image:false = name only). An unknown argument is reported in the result, never silently dropped.
 Mutating actions return a fresh screenshot (screenshot:false to skip), taken after an ADAPTIVE settle (0.14): the tool polls a cheap screen hash and returns as soon as the screen has changed and held still (or did not change within ~300 ms), at most 600 ms \u2014 settle_ms:N still means wait exactly N ms; NEXUS_DESKTOP_SETTLE=fixed restores the old fixed 600 ms. If that screenshot can show the PREVIOUS state (a click that opens a sheet, a page load), pass settle_until_change:true (settle_ms = max wait, default 1500): it polls the front window + a screenshot hash until the screen differs and reports "settled: changed" or "settled: timeout". focus_window and launch VERIFY the front app (macOS): if it did not come to the front they return an error with the reason; a full-screen or Coherence VM window has no accessibility window and cannot be focused by keys. FRONT-WINDOW GUARD (rc2): every screenshot reports the front window ("front: \u2026"). type, unmodified keys (letters, Return, Tab, BackSpace, arrows), fill and set_value REFUSE, and name the front window, when it is not the one you last looked at (a screenshot, focus_window or launch records it; a brand-new process has recorded nothing, so the first call needs a screenshot, expect_front:"regex", app / window (+ focus_first:true) or allow_front_change:true). The same guard runs for those steps inside run; pass expect_front to run to check every typing step against a regex. cmd / ctrl / alt / win key combos are exempt (they reach apps and switchers on purpose). Use expect_front when typing into the Windows guest, where a click can raise another guest window.
-RUNAWAY GUARD (rc2, always on): more than 5 new windows in 60 s (12 per session), the SAME window-creating input (cmd+n, cmd+t, ctrl+n, launch, File > New) more than 3 times in 60 s, or the SAME action more than 15 times in 60 s (60 for single characters and arrow keys) is REFUSED, nothing sent, and after a window-budget trip every action is refused until {action:"ack_runaway", reason:"why it is safe to continue"} (once per 5 minutes). Never loop in repeated calls: put a loop in ONE run script (a script that would create more than 3 windows is rejected before it runs). {action:"cleanup", op:"list"|"close"} lists / closes exactly the windows this server opened, without saving. A per-user stop file (~/.nexus-cortex/DESKTOP_STOP) stops every desktop server of the user, including one started later; the refusal text names the lever that raises each limit. Known limits: in Parallels Coherence the guest's windows are not listed by "windows" \u2014 drive them by screenshot; a click can surface a background window (pass report_front:true to see which app is in front). Use ONE persistent home for a whole session \u2014 the failsafe stop file and the audit log (stats) live there. The operator can stop you at any time (failsafe spot \u2014 see info); if an action says STOPPED or FAILSAFE, stop and report.`;
+RUNAWAY GUARD (rc2, always on): more than 5 new windows in 60 s (12 per session), the SAME window-creating input (cmd+n, cmd+t, ctrl+n, launch, File > New) more than 3 times in 60 s, or the SAME action more than 15 times in 60 s (60 for single characters and arrow keys) is REFUSED, nothing sent, and after a window-budget trip every action is refused until {action:"ack_runaway", reason:"why it is safe to continue"} (once per 5 minutes). Never loop in repeated calls: put a loop in ONE run script (a script that would create more than 3 windows is rejected before it runs). {action:"cleanup", op:"list"|"close"} lists / closes exactly the windows this server opened, without saving. A per-user stop file (~/.nexus-cortex/DESKTOP_STOP) stops every desktop server of the user, including one started later; the refusal text names the lever that raises each limit. Known limits: in Parallels Coherence the guest's windows are not listed by "windows" \u2014 drive them by screenshot; a click can surface a background window (pass report_front:true to see which app is in front). Use ONE persistent home for a whole session \u2014 the failsafe stop file and the audit log (stats) live there. The operator can stop you at any time (failsafe spot \u2014 see info); if an action says STOPPED or FAILSAFE, stop and report.
+NATIVE CORE BACKEND ONLY (NEXUS_DESKTOP_CORE=1): in a run script click e1 / left_click e1 is the element's own action (no coordinates); a following type with no ref goes into THAT element when it takes text, else the script stops; A RUN SCRIPT HAS ONE TARGET WINDOW: from the first line that names an application or uses a ref (scan app=\u2026, a by-ref step) that window is the script's; element lines go to it, and before key / hotkey / a bare type / a point click it is brought to the front and confirmed, else the script stops with nothing sent; only another scan, focus or launch names a new one. A label-addressed press / set_value with app is looked up in that application's window only, and the result names the window; a scan by app reads the main one of several windows when the core names exactly one (the app named exactly), else it lists them (window: <number>, also for focus_window).`;
 var coord = z.array(z.number()).describe("[x, y] in screenshot pixels");
 var SHAPE = {
   action: z.enum([
@@ -4063,7 +4247,7 @@ var SHAPE = {
   region: z.union([z.array(z.number()), z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), z.object({ x1: z.number(), y1: z.number(), x2: z.number(), y2: z.number() })]).optional().describe("zoom / shot / run return region: [x1, y1, x2, y2] or {x, y, width, height} in screenshot pixels"),
   zoom_factor: z.number().min(1).max(4).optional(),
   app: z.string().optional().describe("launch: app to open (allow-listed); focus_window: the app (with title: the app whose window you want)"),
-  window: z.union([z.string(), z.number().int().min(1)]).optional().describe("focus_window: app name, window id or title (with app: the window title); scan: a window title, or (native core backend) the number of one of several matching windows, as the scan listed them"),
+  window: z.union([z.string(), z.number().int().min(1)]).optional().describe("focus_window: app name, window id or title (with app: the window title); scan: a window title, or (native core backend) the number of one of several matching windows, as the scan listed them. Native core backend on macOS: focus_window and press / set_value with label take that number too. A NUMBER is a list number; a string is a title (in a scan a string of digits is also read as the number when the list has it or no title holds it)"),
   title: z.string().optional().describe("focus_window: a substring of the WINDOW title to raise, inside the app named by app (iTerm2 / Terminal keep every window in one process; the title picks the one)"),
   press_enter: z.boolean().optional().describe("type: press Return as its OWN key event after the text (a short pause between), and say so in the result. A trailing newline in text does the same on macOS"),
   save: z.union([z.boolean(), z.string()]).optional().describe("screenshot / zoom: write the PNG to disk and return its file name. true = <home>/screenshots/desktop-<time>.png; a string = a .png name under <home>/screenshots (or a folder in NEXUS_DESKTOP_SAVE_DIRS)"),
@@ -4092,26 +4276,35 @@ var ARG_ALIASES = {
   typeVia: "type_via",
   charDelayMs: "char_delay_ms"
 };
-function normalizeArgs(a, notes) {
+function normalizeArgs(a, notes, o = {}) {
   if (!a || typeof a !== "object") return a;
   const known = /* @__PURE__ */ new Set([...DESKTOP_PARAMS, ...INTERNAL_PARAMS]);
   const out = {};
+  const unknown = [];
+  let count = 0;
   for (const [k, v] of Object.entries(a)) {
-    if (known.has(k)) {
+    if (known.has(k) && (o.internal || !k.startsWith("_"))) {
       out[k] = v;
       continue;
     }
-    const al = ARG_ALIASES[k];
-    if (al && !(al in a)) {
+    const al = own(ARG_ALIASES, k);
+    if (al && !Object.hasOwn(a, al)) {
       out[al] = v;
       notes.push(`"${k}" accepted as "${al}"`);
       continue;
     }
-    const hint = closest(k, [...known]);
-    notes.push(`unknown argument "${k}" was IGNORED${hint.length ? ` (did you mean ${hint.map((h) => `"${h}"`).join(" / ")}?)` : ""}`);
+    if (++count <= MAX_NAMED) unknown.push(k);
   }
+  for (const k of unknown) {
+    const short = k.length <= MAX_NAME;
+    const hint = short && !k.startsWith("_") ? closest(k, [...known].filter((n) => !n.startsWith("_"))) : [];
+    notes.push(`unknown argument "${short ? k : `${k.slice(0, MAX_NAME)}...`}" was IGNORED${hint.length ? ` (did you mean ${hint.map((h) => `"${h}"`).join(" / ")}?)` : ""}`);
+  }
+  if (count > MAX_NAMED) notes.push(`and ${count - MAX_NAMED} more`);
   return out;
 }
+var MAX_NAMED = 5;
+var MAX_NAME = 40;
 function registerDesktopTool(server, home, opts = {}) {
   const mode = desktopMode();
   if (!mode) return null;
@@ -4162,4 +4355,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-J5GEVE55.js.map
+//# sourceMappingURL=chunk-KWSMGNMY.js.map

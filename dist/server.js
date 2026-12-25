@@ -1,28 +1,29 @@
 #!/usr/bin/env node
 import {
   runGuardsCli
-} from "./chunk-TZ2GWBE2.js";
+} from "./chunk-BUN7WBMB.js";
 import {
   createDesktopMCP,
   runPermissionsCli
-} from "./chunk-TKUSA5UY.js";
-import "./chunk-Q2K74OXL.js";
+} from "./chunk-XBXCEOI4.js";
+import "./chunk-YKAOWSYK.js";
 import {
   DESKTOP_VERSION
-} from "./chunk-J5GEVE55.js";
-import "./chunk-K2PCBSLB.js";
-import "./chunk-PWQAHFZV.js";
-import "./chunk-VVHBL2FS.js";
-import "./chunk-VN7ZNZIH.js";
+} from "./chunk-KWSMGNMY.js";
+import "./chunk-EKAEAZ3H.js";
+import "./chunk-B5QQ3GKT.js";
+import "./chunk-KZRIGSAX.js";
+import "./chunk-WTK7KVXL.js";
 import "./chunk-45N44FP4.js";
 import "./chunk-MUISJ7NA.js";
 import "./chunk-HGVXLXW5.js";
-import "./chunk-DSMF4WN3.js";
-import "./chunk-TJEY56VJ.js";
-import "./chunk-VMFQSZQF.js";
-import "./chunk-IMZY2UQR.js";
+import "./chunk-2I2VFX4M.js";
+import "./chunk-UY2DYNLJ.js";
+import "./chunk-S6BBHKYN.js";
+import "./chunk-SEFIV3RA.js";
 import "./chunk-TK6Q77J4.js";
-import "./chunk-X4BAL5BW.js";
+import "./chunk-Z3QIS36H.js";
+import "./chunk-DAFMYE6V.js";
 import "./chunk-QX2ZTZWU.js";
 
 // src/stdio-guard.ts

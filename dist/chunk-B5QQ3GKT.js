@@ -1,3 +1,7 @@
+import {
+  own
+} from "./chunk-DAFMYE6V.js";
+
 // src/backends/windows-protocol.ts
 var WIN_PROTOCOL_VERSION = 1;
 var WIN_OPS = ["ping", "init", "size", "capture", "hash", "cursor", "move", "click", "drag", "scroll", "type", "key", "paste", "windows", "state", "front", "focus", "launch", "close", "blocked", "doctor", "inspect", "ui_scan", "ui_act", "ui_at", "exit"];
@@ -164,11 +168,12 @@ function parseWinCombo(combo, env = {}) {
     if (!mods.some((x) => x.name === m)) mods.push({ name: m, ...MOD_VK[m] });
   }
   const lower = raw.toLowerCase();
-  if (lower in MOD_ALONE) {
-    const m = MOD_ALONE[lower];
+  const alone = own(MOD_ALONE, lower);
+  if (alone) {
+    const m = alone;
     return { mods, key: { vk: MOD_VK[m].vk, ext: !!MOD_VK[m].ext }, display: combo };
   }
-  const hit = T[lower] ?? (raw === "+" ? { vk: 187 } : void 0);
+  const hit = own(T, lower) ?? (raw === "+" ? { vk: 187 } : void 0);
   if (hit) return { mods, key: { vk: hit.vk, ext: !!hit.ext }, display: combo };
   if ([...raw].length === 1) return { mods, key: { vk: 0, ext: false, ch: raw }, display: combo };
   throw new Error(`unknown key "${raw}" in "${combo}" (a single character, or Return, Tab, Escape, Up, F5, Page_Down, kp_0 ...)`);
@@ -245,7 +250,7 @@ var UIA_TO_AX = {
   SemanticZoom: "AXGroup"
 };
 function uiaRoleToAx(controlType) {
-  return UIA_TO_AX[controlType.replace(/^ControlType\./, "")] ?? `AX${controlType.replace(/^ControlType\./, "") || "Unknown"}`;
+  return own(UIA_TO_AX, controlType.replace(/^ControlType\./, "")) ?? `AX${controlType.replace(/^ControlType\./, "") || "Unknown"}`;
 }
 function toAxEl(row) {
   return {
@@ -304,4 +309,4 @@ export {
   toAxEl,
   formatDoctor
 };
-//# sourceMappingURL=chunk-PWQAHFZV.js.map
+//# sourceMappingURL=chunk-B5QQ3GKT.js.map

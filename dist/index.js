@@ -8,7 +8,7 @@ import {
   runDoctor,
   runPermissionsCli,
   runSetupPermissions
-} from "./chunk-TKUSA5UY.js";
+} from "./chunk-XBXCEOI4.js";
 import {
   VERBS,
   VERB_BY_NAME,
@@ -23,7 +23,7 @@ import {
   verbsEnabled,
   webKeyToCombo,
   wheelNotches
-} from "./chunk-Q2K74OXL.js";
+} from "./chunk-YKAOWSYK.js";
 import {
   AX_INTERACTIVE,
   DESKTOP_PARAMS,
@@ -58,11 +58,11 @@ import {
   x11TypeDelay,
   xdoKey,
   xwdHash
-} from "./chunk-J5GEVE55.js";
-import "./chunk-K2PCBSLB.js";
-import "./chunk-PWQAHFZV.js";
-import "./chunk-VVHBL2FS.js";
-import "./chunk-VN7ZNZIH.js";
+} from "./chunk-KWSMGNMY.js";
+import "./chunk-EKAEAZ3H.js";
+import "./chunk-B5QQ3GKT.js";
+import "./chunk-KZRIGSAX.js";
+import "./chunk-WTK7KVXL.js";
 import "./chunk-45N44FP4.js";
 import "./chunk-MUISJ7NA.js";
 import {
@@ -94,11 +94,11 @@ import {
   regionId,
   stateDelta,
   toDesktopState
-} from "./chunk-DSMF4WN3.js";
+} from "./chunk-2I2VFX4M.js";
 import {
   CAPABILITIES,
   CAPABILITY_TABLE
-} from "./chunk-TJEY56VJ.js";
+} from "./chunk-UY2DYNLJ.js";
 import {
   ACTION_NEEDS,
   AX,
@@ -148,10 +148,11 @@ import {
   triggerAutomationScript,
   windowsRefusalText,
   writeRecord
-} from "./chunk-VMFQSZQF.js";
-import "./chunk-IMZY2UQR.js";
+} from "./chunk-S6BBHKYN.js";
+import "./chunk-SEFIV3RA.js";
 import "./chunk-TK6Q77J4.js";
-import "./chunk-X4BAL5BW.js";
+import "./chunk-Z3QIS36H.js";
+import "./chunk-DAFMYE6V.js";
 import {
   AxWindowsError,
   WINDOW_LIST_INCOMPLETE,

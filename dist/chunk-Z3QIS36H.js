@@ -1,3 +1,7 @@
+import {
+  own
+} from "./chunk-DAFMYE6V.js";
+
 // src/desktop-script.ts
 var HOTKEYS = {
   // launch / switch
@@ -71,7 +75,7 @@ var HOTKEYS = {
   emoji: { mac: "ctrl+cmd+space", win: "win+." }
 };
 function hotkeyFor(name, platform) {
-  const h = HOTKEYS[name];
+  const h = own(HOTKEYS, name);
   if (!h) throw new Error(`unknown hotkey "${name}" \u2014 list them with {action:"hotkey", list:true}`);
   const k = h[platform];
   if (!k) throw new Error(`hotkey "${name}" has no ${platform === "mac" ? "macOS" : "Windows"} binding${h.note ? ` (${h.note})` : ""}`);
@@ -108,11 +112,11 @@ function comboToKeyEquivalent(combo) {
   const known = { cmd: "@", command: "@", super: "@", opt: "~", option: "~", alt: "~", ctrl: "^", control: "^", shift: "$" };
   let out = "";
   for (const m of ["cmd", "command", "super", "opt", "option", "alt", "ctrl", "control", "shift"]) if (mods.includes(m) && !out.includes(known[m])) out += known[m];
-  for (const m of mods) if (!(m in known)) throw new Error(`unknown modifier "${m}" (use cmd, opt/alt, ctrl, shift)`);
+  for (const m of mods) if (!Object.hasOwn(known, m)) throw new Error(`unknown modifier "${m}" (use cmd, opt/alt, ctrl, shift)`);
   if (!out.includes("@") && !out.includes("^")) throw new Error("an app shortcut needs cmd or ctrl (macOS ignores bare-key menu equivalents)");
   const f = /^f(\d{1,2})$/i.exec(key);
   if (f && +f[1] >= 1 && +f[1] <= 20) return out + FKEY(+f[1]);
-  const named = NAMED_EQUIV[key.toLowerCase()];
+  const named = own(NAMED_EQUIV, key.toLowerCase());
   if (named) return out + named;
   if ([...key].length !== 1) throw new Error(`key "${key}" \u2014 use one character, F1\u2013F20, or Up/Down/Left/Right/Home/End/PageUp/PageDown/Return/Tab/Escape/Delete/Space`);
   return out + key.toLowerCase();
@@ -138,7 +142,7 @@ function unquote(s) {
 }
 function substitute(s, vars, line) {
   return s.replace(/\$\{([A-Za-z_][\w]*)\}/g, (_, n) => {
-    if (!(n in vars)) throw new Error(`line ${line}: variable \${${n}} is not set`);
+    if (!Object.hasOwn(vars, n)) throw new Error(`line ${line}: variable \${${n}} is not set`);
     return vars[n];
   });
 }
@@ -230,6 +234,7 @@ function parseLine(raw, line, opts = {}) {
   const rest = sp < 0 ? "" : src.slice(sp + 1).trim();
   const words = rest.split(/\s+/).filter(Boolean);
   const A = (action) => ({ line, src, kind: "action", action });
+  if (opts.core && verb === "left_click" && words.length === 1 && /^e\d+$/.test(words[0])) return A({ action: "left_click", ref: words[0] });
   switch (verb) {
     case "hotkey": {
       if (!words[0]) throw new Error(`line ${line}: hotkey needs a name`);
@@ -550,7 +555,7 @@ function validateScript(src, o) {
       const a = st.action;
       switch (a.action) {
         case "hotkey": {
-          const plat = a.platform ?? o.platform, h = HOTKEYS[a.name];
+          const plat = a.platform ?? o.platform, h = own(HOTKEYS, String(a.name));
           if (!h) {
             const sug = closest(a.name, Object.keys(HOTKEYS));
             add(ln, "error", `unknown hotkey "${a.name}"`, sug.length ? `did you mean ${sug.join(" / ")}?` : "hotkey {list:true} shows the catalog");
@@ -641,4 +646,4 @@ export {
   validateScript,
   formatValidateReport
 };
-//# sourceMappingURL=chunk-X4BAL5BW.js.map
+//# sourceMappingURL=chunk-Z3QIS36H.js.map

@@ -9,6 +9,7 @@
 // Ops used here: hello, roster (read the windows), tree (read one window's elements), act (args = {verb, args}: every other verb). A desktop verb answers {intent, result, preflight}.
 // A request the core refuses, or has not done yet (`needs_approval`), is ok:false with a code: it is never a success.
 import { deflateSync } from 'node:zlib';
+import { own } from '../own.js';
 import type { Cap, Capability, PixelRegion } from '../backend.js';
 import type { AxEl, DeskWin, StackWin } from '../observe.js';
 
@@ -116,7 +117,7 @@ export const CORE_UNKNOWN_OUTCOME = 'the outcome is UNKNOWN: read again before r
 export const CORE_WORDS_DROPPED = "(the core's own words were dropped: they could not be made safe)";
 const NOT_RETRYABLE = 'the core refused and nothing says it may be retried';
 /** The sentence for a reason code. The code is the core's word: only a code of the table itself has one (`constructor` and the like are names every object inherits). */
-export const coreReason = (code: string): string | undefined => (Object.hasOwn(CORE_REASONS, code) ? CORE_REASONS[code] : undefined);
+export const coreReason = (code: string): string | undefined => own(CORE_REASONS, code);
 /** `what` = the verb or read that was refused. The reason code comes FIRST, then one sentence, then the core's own words. A screen capture refusal is passed on as the core words it.
  *  `clean` is applied to the CORE's words only (they may repeat the request), never to the code or the sentence.
  *  If anything here fails, the refusal is the code and its sentence alone: the failure's own message can quote the request, so it is neither kept nor passed on. */
@@ -166,8 +167,8 @@ function wordedRefusal(what: string, code: string, e: CoreError, clean: (words: 
   return new CoreRefusal(`${code}: ${say} — ${head}: ${msg}${tail}`, code, e.data);
 }
 /** `ok: true` with nothing in it (a core that does not keep the protocol): neither done nor failed. */
-export function noResult(what: string): CoreRefusal {
-  return new CoreRefusal(`no_result: the core said ok and gave no result: the outcome is unknown; read again before repeating, do not retry blindly (${what})`, 'no_result');
+export function noResult(what: string, act?: boolean): CoreRefusal {
+  return new CoreRefusal(`no_result: the core said ok and gave no result: the outcome is unknown; read again before repeating, do not retry blindly (${what})${act ? '. The act may or may not have happened: scan before repeating.' : ''}`, 'no_result');
 }
 
 /** A request text longer than this is not searched for piece by piece: the core's words are replaced whole. */
@@ -308,8 +309,8 @@ export function coreKey(combo: string): { key: string; modifiers: string[] } {
   if (parts.length > 1 && parts[parts.length - 1] === '' && parts[parts.length - 2] === '') { parts.pop(); parts[parts.length - 1] = '+'; }
   const raw = parts.pop() ?? '';
   const modifiers: string[] = [];
-  for (const w of parts) { const m = MODS[w.toLowerCase()]; if (!m) throw new Error(`"${w}" in "${combo}" is not a modifier (ctrl, shift, alt, cmd)`); if (!modifiers.includes(m)) modifiers.push(m); }
-  const key = [...raw].length === 1 ? raw : NAMED[raw.toLowerCase()];
+  for (const w of parts) { const m = own(MODS, w.toLowerCase()); if (!m) throw new Error(`"${w}" in "${combo}" is not a modifier (ctrl, shift, alt, cmd)`); if (!modifiers.includes(m)) modifiers.push(m); }
+  const key = [...raw].length === 1 ? raw : own(NAMED, raw.toLowerCase());
   // the word is not repeated unless it is a function key: a caller may have put text here
   if (!key) throw new Error(`${/^f\d{1,3}$/i.test(raw) ? `the key "${raw}"` : `that is not a key name (${[...raw].length} characters); it`} is not available on the native core backend (a single character, Return, Tab, Escape, arrows, Page_Up, Page_Down, Home, End, F1 to F12, space, BackSpace, Delete). Text is sent with {action:"type", text} (or paste), not with key. Nothing was sent.`);
   return { key, modifiers };

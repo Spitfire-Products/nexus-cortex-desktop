@@ -20,6 +20,7 @@
 // call must name the application it expects in front (`app`); otherwise `no_target: ...`. A front window that cannot be read refuses. Neither rule is switched off by NEXUS_DESKTOP_PREFLIGHT.
 //
 // RESULTS are text sized for a model; only `screenshot` returns an image. Coordinates (x, y, regions) are SCREENSHOT pixels, as everywhere else in this package.
+import { own } from './own.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -137,11 +138,11 @@ const KEYS: Record<string, string> = { enter: 'Return', return: 'Return', escape
 /** A web key + modifiers -> the combo string the desktop `key` action takes ("ctrl+shift+Tab"). */
 export function webKeyToCombo(key: string, modifiers: unknown, mac = false): string {
   const mods: string[] = [];
-  const add = (m: string) => { const n = ({ ctrl: 'ctrl', control: 'ctrl', shift: 'shift', alt: 'alt', option: 'alt', meta: 'cmd', cmd: 'cmd', command: 'cmd', super: 'cmd', win: 'cmd' } as Record<string, string>)[m.toLowerCase()]; if (!n) throw new Error(`unknown modifier "${m}" (ctrl, shift, alt, meta)`); if (!mods.includes(n)) mods.push(n); };
+  const add = (m: string) => { const n = own<string>({ ctrl: 'ctrl', control: 'ctrl', shift: 'shift', alt: 'alt', option: 'alt', meta: 'cmd', cmd: 'cmd', command: 'cmd', super: 'cmd', win: 'cmd' }, m.toLowerCase()); if (!n) throw new Error(`unknown modifier "${m}" (ctrl, shift, alt, meta)`); if (!mods.includes(n)) mods.push(n); };
   if (Array.isArray(modifiers)) for (const m of modifiers) add(String(m));
   else if (modifiers && typeof modifiers === 'object') for (const [m, on] of Object.entries(modifiers as Record<string, unknown>)) { if (on) add(m); }
   const k0 = String(key ?? ''); if (!k0) throw new Error('key is required');
-  let k = KEYS[k0.toLowerCase()] ?? (/^f\d{1,2}$/i.test(k0) ? k0.toUpperCase() : k0);
+  let k = own(KEYS, k0.toLowerCase()) ?? (/^f\d{1,2}$/i.test(k0) ? k0.toUpperCase() : k0);
   if (mac && k === 'Delete') k = 'forwarddelete';
   return [...mods, k].join('+');
 }
@@ -182,7 +183,7 @@ export const REF_ALIAS_ARG: ArgSpec = { t: 'string', cls: 'used', note: 'EXTENSI
 export const EXTENSION_ARGS: Readonly<Record<string, Readonly<Record<string, ArgSpec>>>> = Object.fromEntries(VERBS.map(v => [v.name, {
   ...(ADDRESSED_VERBS.has(v.name) ? { state_id: STATE_ID_ARG } : {}), ...(KEY_VERBS.has(v.name) ? { app: APP_ARG } : {}), ...('selector' in v.args && !('ref' in v.args) ? { ref: REF_ALIAS_ARG } : {}) }]));
 /** every argument a verb declares in its schema: the web set plus its extensions */
-export const declaredArgs = (verb: string): Record<string, ArgSpec> => ({ ...(VERB_BY_NAME[verb]?.args ?? {}), ...(EXTENSION_ARGS[verb] ?? {}) });
+export const declaredArgs = (verb: string): Record<string, ArgSpec> => ({ ...(own(VERB_BY_NAME, verb)?.args ?? {}), ...(own(EXTENSION_ARGS, verb) ?? {}) });
 /** The address / point keys the shared target resolver may read (only the ones the verb declares) */
 export const TARGET_KEYS = ['ref', 'selector', 'x', 'y'] as const;
 /** THE KEYS EACH VERB'S HANDLER READS, kept next to the declarations above and checked against them (test/verbs-parity.mjs): every key must be declared (web set or extension), so a handler can never depend on an argument the
@@ -226,16 +227,16 @@ const ok = (m: string, extra: Part[] = []): VerbResult => ({ content: [{ type: '
 export interface VerbCheck { ok: boolean; reason?: string; notes: string[] }
 /** The argument gate, pure: would this call be accepted? `reason` is one line. Used by every verb before it acts, and by the parity test. */
 export function checkVerb(name: string, args: Record<string, any> = {}): VerbCheck {
-  const v = VERB_BY_NAME[name]; const notes: string[] = [];
-  if (!v) return { ok: false, reason: `unknown verb "${name}" (verbs: ${VERBS.map(x => x.name).join(', ')})`, notes };
+  const v = own(VERB_BY_NAME, name); const notes: string[] = []; let unknown = 0;
+  if (!v) return { ok: false, reason: `unknown verb "${String(name).slice(0, 40)}" (verbs: ${VERBS.map(x => x.name).join(', ')})`, notes };
   if (v.semantics === 'unsupported') return { ok: false, reason: v.reason, notes };
   const a = args && typeof args === 'object' ? args : {};
   for (const [k, val] of Object.entries(a)) {
     if (val === undefined || val === null) continue;
     if (k === 'state_id' && ADDRESSED_VERBS.has(name)) { if (typeof val !== 'string' || !val) return { ok: false, reason: `${name}.state_id must be the state_id a scan returned (a string)`, notes }; continue; }
     if (k === 'app' && KEY_VERBS.has(name)) { if (typeof val !== 'string' || !val.trim()) return { ok: false, reason: `${name}.app must be the name of the application you expect in front (a string)`, notes }; continue; }
-    const s = v.args[k] ?? EXTENSION_ARGS[name]?.[k];
-    if (!s) { notes.push(`argument "${k}" is not a ${name} argument on the desktop and was ignored`); continue; }
+    const s = own(v.args, k) ?? own(EXTENSION_ARGS[name] ?? {}, k);
+    if (!s) { if (++unknown <= 5) notes.push(`argument "${k.length > 40 ? `${k.slice(0, 40)}...` : k}" is not a ${name} argument on the desktop and was ignored`); continue; }
     if (s.cls === 'refused') return { ok: false, reason: `${name}.${k}: ${s.note}`, notes };
     const bad = (want: string) => ({ ok: false, reason: `${name}.${k} must be ${want}`, notes });
     if (s.t === 'string' && typeof val !== 'string') return bad('a string');
@@ -246,6 +247,7 @@ export function checkVerb(name: string, args: Record<string, any> = {}): VerbChe
     if (s.enum && !s.enum.includes(val)) return bad(`one of ${s.enum.join(' | ')}`);
     if (s.cls === 'ignored') notes.push(`${k} ignored: ${s.note}`);
   }
+  if (unknown > 5) notes.push(`and ${unknown - 5} more`);
   for (const [k, s] of Object.entries(v.args)) if (s.required && (a[k] === undefined || a[k] === null || a[k] === '')) return { ok: false, reason: `${name} needs ${k}`, notes };
   // selectors: only the address form exists
   for (const k of ['selector', 'root'] as const) {
@@ -272,7 +274,7 @@ export function checkVerb(name: string, args: Record<string, any> = {}): VerbChe
   if (name === 'run_shortcut' && !a.id && !a.shortcut) return { ok: false, reason: 'run_shortcut needs id (from list_shortcuts) or shortcut (a combo)', notes };
   if (name === 'windowAction' && a.action === 'focus' && !a.windowId) return { ok: false, reason: 'windowAction focus needs windowId (workspace lists them)', notes };
   if (name === 'scroll' && a.amount !== undefined && !(a.amount > 0)) return { ok: false, reason: 'scroll.amount must be a positive number of pixels', notes };
-  if (name === 'dispatch') { if (a.tool === 'dispatch') return { ok: false, reason: 'dispatch cannot call itself', notes }; if (!VERB_BY_NAME[a.tool]) return { ok: false, reason: `dispatch.tool "${String(a.tool).slice(0, 40)}" is not a desktop verb (verbs: ${VERBS.map(x => x.name).join(', ')})`, notes }; }
+  if (name === 'dispatch') { if (a.tool === 'dispatch') return { ok: false, reason: 'dispatch cannot call itself', notes }; if (!own(VERB_BY_NAME, String(a.tool))) return { ok: false, reason: `dispatch.tool "${String(a.tool).slice(0, 40)}" is not a desktop verb (verbs: ${VERBS.map(x => x.name).join(', ')})`, notes }; }
   return { ok: true, notes };
 }
 
@@ -318,6 +320,8 @@ export function createVerbs(host: VerbHost, opts: VerbsOptions = {}) {
     }
     return r;
   }
+  /** native core: a scan by application that read the main one of several windows says so in the first line */
+  const mainNote = (note: string | undefined) => (note?.startsWith('the main window ') ? ` — read ${note}` : '');
   /** "App" or "App/window title" -> { app, window } for a scan */
   const containerOf = (c: unknown): { app?: string; window?: string } => { if (typeof c !== 'string' || !c.trim()) return {}; const i = c.indexOf('/'); return i < 0 ? { app: c.trim() } : { app: c.slice(0, i).trim() || undefined, window: c.slice(i + 1).trim() || undefined }; };
 
@@ -476,13 +480,13 @@ export function createVerbs(host: VerbHost, opts: VerbsOptions = {}) {
       }
       const limit = Math.max(1, Math.min(500, Number.isFinite(a.limit) ? Math.floor(a.limit) : 20)); const detail = (a.detail ?? 'standard') as 'quick' | 'standard' | 'full';
       const shown = rows.slice(0, limit);
-      const head = `scan ${s.app || '?'} — ${JSON.stringify(s.window)} — ${s.level === 'windows' ? `${s.total} native windows (no element tree on ${osName(bname())} yet: rows are windows)` : `${s.total} elements`}, ${rows.length} match${s.partial ? ' (PARTIAL: the scan hit its time budget; scope it with container / filter)' : ''} — ${s.ms} ms — state ${s.state_id}`;
-      return ok([head, ...shown.map(r => fmtRow(r, detail)), ...(rows.length > shown.length ? [`+${rows.length - shown.length} more (raise limit, or filter)`] : [])].join('\n') + (s.note ? `\nnote: ${s.note}` : ''));
+      const head = `scan ${s.app || '?'} — ${JSON.stringify(s.window)} — ${s.level === 'windows' ? `${s.total} native windows (no element tree on ${osName(bname())} yet: rows are windows)` : `${s.total} elements`}, ${rows.length} match${s.partial ? ' (PARTIAL: the scan hit its time budget; scope it with container / filter)' : ''} — ${s.ms} ms — state ${s.state_id}${mainNote(s.note)}`;
+      return ok([head, ...shown.map(r => fmtRow(r, detail)), ...(rows.length > shown.length ? [`+${rows.length - shown.length} more (raise limit, or filter)`] : [])].join('\n') + (s.note && !mainNote(s.note) ? `\nnote: ${s.note}` : ''));
     },
     async snapshot(a) {
       const c = containerOf(a.root); const s = await doScan('snapshot', c); const cap = Math.max(1, Math.min(2000, Number.isFinite(a.maxNodes) ? Math.floor(a.maxNodes) : 400));
       const shown = s.rows.slice(0, cap);
-      return ok([`snapshot ${s.app || '?'} — ${JSON.stringify(s.window)} — ${s.rows.length} rows${s.level === 'windows' ? ' (windows: no element tree yet)' : ''} — state ${s.state_id}`, ...shown.map(r => fmtRow(r, 'quick')), ...(s.rows.length > cap ? [`+${s.rows.length - cap} more (raise maxNodes)`] : []), ...(s.note ? [`note: ${s.note}`] : [])].join('\n'));
+      return ok([`snapshot ${s.app || '?'} — ${JSON.stringify(s.window)} — ${s.rows.length} rows${s.level === 'windows' ? ' (windows: no element tree yet)' : ''} — state ${s.state_id}${mainNote(s.note)}`, ...shown.map(r => fmtRow(r, 'quick')), ...(s.rows.length > cap ? [`+${s.rows.length - cap} more (raise maxNodes)`] : []), ...(s.note && !mainNote(s.note) ? [`note: ${s.note}`] : [])].join('\n'));
     },
     async get_content(a) {
       const max = Math.max(100, Math.min(200_000, Number.isFinite(a.maxLength) ? Math.floor(a.maxLength) : 50_000));

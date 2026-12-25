@@ -262,19 +262,31 @@ has no pointer read, so the failsafe reads the pointer position with the platfor
 
 **An element action needs no front window.** `set_value {ref}` and `type {ref}` go through the element's own action in the core (as `press {ref}` does), so the front-window guard of this package is not applied to
 them: the core decides, with its own refusals. A condition you state (`expect_front`, `app`, `window`) is still checked. `type {ref, text}` puts the text in at the element's caret and clears nothing;
-it cannot press Return (`press_enter` is refused with it), and `type_via` / `char_delay_ms` are not used. Everything without a ref (typing, `key`, clicks at a point, `label` instead of a ref) keeps the guard.
+it cannot press Return (`press_enter` is refused with it), and `type_via` / `char_delay_ms` are not used. Everything without a ref (typing, `key`, clicks at a point, `label` instead of a ref) keeps the guard
+(a `run` script with a target window has its own rule, below). After an element action outside a script, a refused `key` or `type` names the one call to make first (`focus_window app: "..."`), not a screenshot.
 
-**Two windows that both match.** When several windows match a scan's `app` and `window` title (two panels with the same title; a sheet, which is listed as its own untitled window), nothing is scanned:
-the refusal lists them (`#1 "title" 600x400 at 100,100, #2 (untitled) 300x120 at ...`), and `window: 2` with the same `app` reads that one; the scan's result says which window it read, by its listed number,
-title and frame. A number never means a place in the present order: it picks only from a list that was returned to you for the same application (the applications the name matches, not its spelling), by
-the window the list gave that number, also after windows were reordered, moved, opened or closed. One list is kept per application, until that application is listed again; a reconnect keeps the list; a restart does not. With no such list (a restart,
-a name that matches other applications, or `app` left out) nothing is scanned and the windows are listed again; so also when the listed window is gone, belongs to another application or has another title. A string of digits is a number when the held list has
-it, or when no window title holds those digits (with the NexusSense verbs: `container: "App/2"`).
+**Several windows.** A scan by `app` alone, when the application has several windows, reads the MAIN one if the core names exactly one (it is asked with `main: true`); the first line says so:
+`read the main window (#2 of 3: "title"); pass window: <number> for another (the others: #1 "...", #3 "...")` (at most 20 rows). This is done only when `app` is the exact name of one application; a partial name is
+listed. When the core names none or several (or is older and does not know the argument), and whenever a `window` title matches several
+windows (two panels with the same title; a sheet, which is listed as its own untitled window), nothing is scanned: the refusal lists them (`#1 "title" 600x400 at 100,100, #2 (untitled) 300x120 at ...`), at most
+20 of them (then `and N more: name a title`), and `window: 2` with the same `app` reads that one; the result says which window it read, by its listed number, title and frame.
+
+**A window number.** A NUMBER never means a place in the present order: it picks only from a list that was returned to you (or the main-window read) for the same application (the applications the name matches,
+not its spelling), by the window the list gave that number, also after windows were reordered, moved, opened or closed. One list is kept per application, until that application is listed again; a reconnect
+keeps the list; a restart does not. With no such list (a restart, a name that matches other applications) nothing is scanned and the windows are listed; so also when the listed window is gone, belongs to
+another application or has another title. `window: n` without `app` is taken only directly after the list of ONE application (nothing read or done in between) while its windows are the same ids in the
+same order. `focus_window` takes the same number (`{app, window: 2}`), and so do `press` / `set_value` with a `label`. For `focus_window` a number is always a list number and a string is always a title, an
+application or a window id (`window: "2"` is a title or an id, never a list number). In a scan a string of digits is also read as the number when the held list has it, or when no window title holds those
+digits. With the NexusSense verbs the argument is `container: "App/2"` for `scan` and `root: "App/2"` for `snapshot`, and the list says so.
+
+**A label stays in its application.** `press {label, app}` (and `set_value` with `label`) reads and searches only that application's window (the same window rule as a scan), also when another application is in
+front; found nowhere there, it is refused and nothing is sent. The result names the window it acted in (`in the main window (#2 of 3: "title")`, or `in the window "title" of "App"`). `set_value` still requires a stated `app` to be the front one.
 
 **What the element is doing.** When the core sends `states` on a scan row (`enabled`, `checked`, `selected`, `expanded`), what differs from an ordinary element is shown after the role (`Button disabled`, `Row selected`, `CheckBox unchecked`, `collapsed`). `press`, `set_value` and `type` on an element the core calls
 disabled are refused before anything is sent: `disabled: the element is disabled; scan again or choose another`. A core that sends no `states` gives rows that all count as enabled.
 
-**Unknown arguments** are named in the result (`unknown argument "enter" was IGNORED`; a known other spelling such as `pressEnter` or `submit` is taken as `press_enter`, and that is said). This holds for every
+**Unknown arguments** are named in the result (`unknown argument "enter" was IGNORED`; a known other spelling such as `pressEnter` or `submit` is taken as `press_enter`, and that is said). At most five are
+named, each cut at 40 characters, then `and N more`; a name that starts with `_` is the tool's own and is ignored in the same way when a caller sends it. This holds for every
 backend and with zod 3 or 4: before 0.16.2 the MCP server dropped them without a word when zod 4 was installed.
 
 **No pictures.** After the core refused a screen capture with `no_platform` or `scope`, the automatic screenshot after an action is not asked for again on that connection; the first result without one
@@ -282,9 +294,33 @@ says so (`this core takes no screenshots (...): results carry no picture; scan t
 still record the front window for the guard, as they do with `screenshot:false`. The `screenshot`,
 `zoom` and `shot` actions still ask every time and return the core's words.
 
-**A click by ref and `insert` in a script.** A click by ref answers with the element (`left_click on Button "Save" [e1]`). With this backend a `run` script also accepts `click e1` (`dclick`, `tclick`,
-`rclick`) and `insert e2 -- TEXT` (or `insert ROLE "LABEL" -- TEXT`), the script form of `set_value insert:true`. A script step whose outcome is unknown (`no_result`, `uncertain`) is labelled `UNKNOWN`,
-not `FAILED`: its line starts with the reason code, the script stops there, and you read again before repeating.
+**Refs in a script.** A click by ref answers with the element (`left_click on Button "Save" [e1]`). With this backend, inside a `run` script, `click e1` (or `left_click e1`) and `press e1` are the element's own
+action: no coordinates, so no coordinates scope, and under a sheet the core answers for the element. `dclick`, `tclick` and `rclick` by ref click at the element's centre. A `type` line with no ref that follows
+a step on a ref goes into THAT element, by the element's own text action, when the scan says it takes text (a text field, text area, search field or combo box); when it does not, the script stops
+(`type after click e1: the element takes no text; give a ref or use set_value`). It also stops when a `key`, `hotkey`, `menu` or `shortcut` line, or a new scan of the same window, came between.
+`type enter -- TEXT` after a step on a ref puts the text into that element and then sends Return to the script's window (Return goes to whatever has the focus inside that window). A disabled element is
+refused before anything is sent, also for a direct click by ref. `insert e2 -- TEXT` (or `insert ROLE "LABEL" -- TEXT`) is the script form of `set_value insert:true`. A script step whose outcome is unknown
+(`no_result`, `uncertain`) is labelled `UNKNOWN`, not `FAILED`: its line starts with the reason code, the script stops there, and you read again before repeating.
+
+**A script has one target window.** From the first line that names an application or uses a ref (`scan app=…`, a step on a ref), the window that was read is the script's window. The result says which.
+Every later line is one of three kinds:
+- addressed to an element (a ref, or `press` / `set_value` / `insert` with `ROLE "LABEL"`): it is sent as that element's own action, and a label is looked up in the script's window only. A ref must be from
+  a scan of that window. No window has to be in front for this.
+- a line that goes to whatever is in front (`key`, `hotkey`, a `type` or `paste` that follows no ref, `dclick` / `rclick` / `tclick`, a point click, `scroll`, `move`, `fill`): first the script's window is
+  made the front window with the core's focus action, and the core's window list must then say it is in front (the line says when it had to be brought). Otherwise the script stops there:
+  `<reason code>: the script's window (<app> "<title>") is not in front and could not be brought there; nothing was sent`. This is checked again before each further key of the same line. A point must lie in
+  the script's window and not under another application's window.
+- a line that names a new window: another `scan` with `app=` / `window=`, `focus`, or `launch`. The target changes and the result says so. A bare `scan` reads the script's window, or the front window when
+  that is the same application's. After `launch APP` the target is that application: its front window, or its only window.
+
+A dialog or sheet that opens as its own window is not the script's window: the next line of the second kind tries to bring the script's window forward and stops when the dialog stays in front; `scan` it
+(`scan app=…`) to make it the target. Lines BEFORE the first line that names a window go to the front window under the ordinary rules, and the result counts them; when the first such line is a step on a
+ref you already hold, that window is the target from the first line on. A script that names no window at all behaves as it did before. Outside a script nothing of this applies.
+
+**Known.** A window whose title keeps changing cannot be picked by number. `window: n` without `app` is refused after a title-only list and after anything else came between (name the `app`). A script
+line has no `app=` for `press` / `set_value`: scan first. A dialog or sheet of the script's application that is its own window stops a later key line until it is scanned. `dclick`, `tclick`, `rclick` by ref
+are clicks at a point. What the core does for a click by ref on an element that has no action of its own is the core's decision. A core that echoes only one field of a longer typed text can show an 8 to 11 character piece of it
+in a result (not in the log).
 
 **One name for an element.** `scan` names each element by the ref the core gave it (`e1`, `e2`, ...); `press`, `grab`, `set_value` and clicks take that ref, and every result uses it. A ref holds until the
 next scan. Roles are written without the `AX` prefix (`Button`, `TextField`, `SecureTextField`). A value the core cut says so: `value cut at 500 of N characters`.
@@ -872,13 +908,18 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 
 - `expect_front=<regex>`: the front window must match; `app=` / `window=`: it must contain them (`focus_first:true` focuses it first); `set_value`: the scanned app must be in front. Otherwise the call is refused and the front window is named.
 - no target: the front window must be the one the last screenshot, `focus_window` or `launch` recorded. With nothing recorded the call is REFUSED, naming the front window (`allow_front_change:true` is the explicit override).
-- inside `run`: `expect_front` is checked at every typing step; a typing step before the script's own first click / focus / launch / menu / hotkey is guarded like a single call; after one it is trusted. `cmd` / `ctrl` / `alt` / `win` key combos are exempt (they reach apps and switchers on purpose).
+- inside `run`: `expect_front` is checked at every typing step; a typing step before the script's own first click / focus / launch / menu / hotkey is guarded like a single call; after one it is trusted. `cmd` / `ctrl` / `alt` / `win` key combos are exempt (they reach apps and switchers on purpose). With the native core backend, a script that names a window goes by "A script has one target window" for the lines from there on.
 - on the native core backend, `set_value` and `type` with a `ref` are element actions and are not held to the front window (see "The native core backend").
 - a backend that cannot read the front window cannot verify, so it proceeds as before. `NEXUS_BROWSER_DESKTOP_TYPE_GUARD=0` turns the guard off.
 - **`app=` alone names the APP, not a window** (rc7 finding). With `app: "TextEdit"` the guard only checks that the front window's name contains "TextEdit"; it does not compare the window with the last screenshot, so text typed with `app` alone goes into whichever TextEdit window is in front, an "Untitled" window the app made at launch included (the Mac field check typed into one in the rc6 run). When more than one window of the app can exist, name the window (`window=`, `focus_first:true`) or pass `expect_front` with the document's title. The Mac field check now does this itself: before every action that sends input it READS the front window's title through the Accessibility scan (a read: the runaway guard does not count it) and, only when that is not the scratch file, calls `focus_window` once, reads again and refuses, sending nothing, if it still is not (at most 3 refocuses per item, printed per item); its cold-process item also tries `app` + `window: "Untitled"` and `expect_front: "Untitled"` and expects both to be refused.
 
 ## Changes
 
+- **0.16.3** — the native core backend (experimental, off by default), from its second run on a Mac and the passes on 0.16.2 and 0.16.3: a `run` script has ONE target window (see "A script has one target window"); `press` / `set_value` by label with `app` name the window they acted in; a partial application name is listed, not read as a main window; the main-window line names the other windows; the refusal of a bare key after an element action names `focus_window`. Also: in a `run` script `click e1` is the element's own action and a following `type` goes
+  into that element or stops the script (never into another application); a disabled element is also refused for a click by ref; `focus_window` takes `window: <number>`; a scan by application reads the main window
+  when the core names exactly one; a `label` with `app` is looked up in that application only; the list of several windows is cut at 20 rows and names the verbs argument (`container` / `root`) to a verbs caller;
+  `window: n` without `app` is taken directly after one application's list; an unreadable answer to an act says that the act may or may not have happened. With the backend off, too: names that every object
+  inherits (`constructor`, `toString`) are ordinary unknown words as argument, key, hotkey, variable or verb names; unknown argument names are cut and counted; a caller's `_bind` is ignored.
 - **0.16.2** — the native core backend only (experimental, off by default), from its first run on a Mac: `set_value` / `type` with a ref need no front window; after `no_platform` / `scope` the after-action
   screenshot is no longer asked for and that is said once; windows that both match a scan are listed and `window: <number>` picks one; element `states` are shown and a disabled element is refused; a click by
   ref names the element; `run` scripts accept `click e1` and `insert e2 -- TEXT` and label an unknown outcome `UNKNOWN`; cut echoes of typed text of 6 to 11 characters at its start or end are replaced; a

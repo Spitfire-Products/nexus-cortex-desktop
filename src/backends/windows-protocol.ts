@@ -11,6 +11,8 @@
 //   Mouse SendInput uses ABSOLUTE coordinates normalised to 0..65535 over the primary monitor, or over the virtual desktop with MOUSEEVENTF_VIRTUALDESK; toAbsolute() is that map.
 // If the helper cannot get per-monitor-v2 (a process that already fixed its awareness, Windows older than 10 1703) doctor says so and the numbers are logical, not physical.
 
+import { own } from '../own.js';
+
 export const WIN_PROTOCOL_VERSION = 1;
 
 // ── line protocol ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -132,8 +134,9 @@ export function parseWinCombo(combo: string, env: Record<string, string | undefi
   const mods: KeyPlan['mods'] = [];
   for (const w of parts.filter(Boolean)) { const m = modFor(w, env); if (!m) throw new Error(`"${w}" in "${combo}" is not a modifier (ctrl, shift, alt, win; cmd = ctrl)`); if (!mods.some(x => x.name === m)) mods.push({ name: m, ...MOD_VK[m] } as any); }
   const lower = raw.toLowerCase();
-  if (lower in MOD_ALONE) { const m = MOD_ALONE[lower]; return { mods, key: { vk: MOD_VK[m].vk, ext: !!MOD_VK[m].ext }, display: combo }; }   // "win", "alt" alone: tap the modifier
-  const hit = T[lower] ?? (raw === '+' ? { vk: 0xBB } : undefined);
+  const alone = own(MOD_ALONE, lower);
+  if (alone) { const m = alone; return { mods, key: { vk: MOD_VK[m].vk, ext: !!MOD_VK[m].ext }, display: combo }; }   // "win", "alt" alone: tap the modifier
+  const hit = own(T, lower) ?? (raw === '+' ? { vk: 0xBB } : undefined);
   if (hit) return { mods, key: { vk: hit.vk, ext: !!hit.ext }, display: combo };
   if ([...raw].length === 1) return { mods, key: { vk: 0, ext: false, ch: raw }, display: combo };
   throw new Error(`unknown key "${raw}" in "${combo}" (a single character, or Return, Tab, Escape, Up, F5, Page_Down, kp_0 ...)`);
@@ -157,7 +160,7 @@ export function splitTypeText(text: string): Array<{ kind: 'text'; text: string 
 const UIA_TO_AX: Record<string, string> = { Button: 'AXButton', Edit: 'AXTextField', CheckBox: 'AXCheckBox', ComboBox: 'AXComboBox', RadioButton: 'AXRadioButton', MenuItem: 'AXMenuItem', Menu: 'AXMenuButton', MenuBar: 'AXMenuBar',
   Hyperlink: 'AXLink', Tab: 'AXTabGroup', TabItem: 'AXTab', Slider: 'AXSlider', Spinner: 'AXIncrementor', ListItem: 'AXRow', DataItem: 'AXRow', List: 'AXList', Tree: 'AXOutline', TreeItem: 'AXRow', Table: 'AXTable', DataGrid: 'AXTable',
   Text: 'AXStaticText', Image: 'AXImage', Window: 'AXWindow', Pane: 'AXGroup', Group: 'AXGroup', Document: 'AXTextArea', ToolBar: 'AXToolbar', ScrollBar: 'AXScrollBar', SplitButton: 'AXPopUpButton', StatusBar: 'AXGroup', TitleBar: 'AXGroup', Header: 'AXGroup', HeaderItem: 'AXCell', ProgressBar: 'AXProgressIndicator', ToolTip: 'AXHelpTag', Thumb: 'AXHandle', Calendar: 'AXDateField', Custom: 'AXUnknown', Separator: 'AXSplitter', AppBar: 'AXToolbar', SemanticZoom: 'AXGroup' };
-export function uiaRoleToAx(controlType: string): string { return UIA_TO_AX[controlType.replace(/^ControlType\./, '')] ?? `AX${controlType.replace(/^ControlType\./, '') || 'Unknown'}`; }
+export function uiaRoleToAx(controlType: string): string { return own(UIA_TO_AX, controlType.replace(/^ControlType\./, '')) ?? `AX${controlType.replace(/^ControlType\./, '') || 'Unknown'}`; }
 /** The helper's element rows (UIA control type names, physical px, automation id in `aid`) -> the tool's AxEl rows. */
 export function toAxEl(row: any): { p: number[]; r: string; sr: string; t: string; d: string; v: string; x: number; y: number; w: number; h: number; e: boolean; f: boolean; n?: number } {
   return { p: row.p ?? [], r: uiaRoleToAx(String(row.r ?? '')), sr: `${row.r ?? ''}${row.cls ? `/${row.cls}` : ''}`, t: String(row.t ?? ''), d: String(row.aid ?? ''), v: String(row.v ?? ''),

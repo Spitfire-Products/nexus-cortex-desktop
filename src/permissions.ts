@@ -18,6 +18,7 @@
  * Everything here is pure or takes an injected exec, so the model is unit-tested on Linux. The macOS calls themselves (the JXA below) can
  * only be verified on a Mac; test/permissions.mjs checks they parse, and README.md lists the commands a Mac check should run.
  */
+import { own } from './own.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -97,7 +98,7 @@ export function automationTargetsFromSource(src: string): string[] {
   return [...out].map(canonicalAppName);
 }
 const APP_ALIASES: Record<string, string> = { 'system events': SYSTEM_EVENTS, 'systemevents': SYSTEM_EVENTS, finder: 'Finder', iterm: 'iTerm2', iterm2: 'iTerm2', 'iterm.app': 'iTerm2', terminal: 'Terminal', 'terminal.app': 'Terminal' };
-export function canonicalAppName(n: string): string { const t = n.trim().replace(/\.app$/i, ''); return APP_ALIASES[t.toLowerCase()] ?? APP_ALIASES[`${t.toLowerCase()}.app`] ?? t; }
+export function canonicalAppName(n: string): string { const t = n.trim().replace(/\.app$/i, ''); return own(APP_ALIASES, t.toLowerCase()) ?? own(APP_ALIASES, `${t.toLowerCase()}.app`) ?? t; }
 
 /** Bundle ids of apps the model names often; anything else is resolved on the Mac by the probe (NSWorkspace, no Apple Event). */
 export const KNOWN_BUNDLE_IDS: Record<string, string> = { 'System Events': 'com.apple.systemevents', Finder: 'com.apple.finder', iTerm2: 'com.googlecode.iterm2', Terminal: 'com.apple.Terminal',
@@ -171,7 +172,7 @@ export function parseProbeOutput(stdout: string, names: string[]): ProbeResult {
   const at = Date.now();
   let j: any; try { j = JSON.parse(stdout.trim().split('\n').pop() ?? ''); } catch { return { accessibility: 'unknown', screen_recording: 'unknown', automation: Object.fromEntries(names.map((n) => [n, 'unknown' as PermState])), error: 'the macOS check printed nothing readable', at }; }
   const automation: Record<string, PermState> = {}; const detail: Record<string, string> = {};
-  for (const n of names) { const m = mapAutomationStatus(j?.automation?.[n]); automation[n] = m.state; if (m.detail) detail[n] = m.detail; }
+  for (const n of names) { const m = mapAutomationStatus(own<any>(j?.automation ?? {}, n)); automation[n] = m.state; if (m.detail) detail[n] = m.detail; }
   return { accessibility: mapBool(j?.ax), screen_recording: mapBool(j?.sr), automation, ...(Object.keys(detail).length ? { detail } : {}), at };
 }
 
@@ -203,7 +204,7 @@ const defaultExec: ExecFn = (cmd, args, o) => new Promise((resolve) => {
 /** The real probe (macOS). Never throws: a failure is `unknown` everywhere with `error` set. */
 export function macProbe(exec: ExecFn = defaultExec): PermProbe {
   return async (names) => {
-    const ts = names.map((n) => ({ name: n, ...(KNOWN_BUNDLE_IDS[n] ? { bundle: KNOWN_BUNDLE_IDS[n] } : {}) }));
+    const ts = names.map((n) => ({ name: n, ...(own(KNOWN_BUNDLE_IDS, n) ? { bundle: own(KNOWN_BUNDLE_IDS, n) } : {}) }));
     const r = await exec('osascript', ['-l', 'JavaScript', '-e', PROBE_JXA, JSON.stringify(ts)], { timeoutMs: 10_000 });
     if (r.code !== 0) return { accessibility: 'unknown', screen_recording: 'unknown', automation: Object.fromEntries(names.map((n) => [n, 'unknown' as PermState])), error: (r.stderr.trim().split('\n').pop() ?? `osascript exit ${r.code}`).slice(0, 200), at: Date.now() };
     return parseProbeOutput(r.stdout, names);
@@ -287,7 +288,7 @@ export function createPermissionPolicy(o: PolicyOptions): PermissionPolicy {
       const res = await o.probe(targets).catch((e: any) => ({ accessibility: 'unknown' as PermState, screen_recording: 'unknown' as PermState, automation: {}, error: String(e?.message ?? e), at: now() } as ProbeResult));
       const rec = readRecord(o.home); const sameHost = !rec.host || !host.bundle_id || rec.host === host.bundle_id;
       for (const r of stale) {
-        const raw: PermState = r.kind === 'accessibility' ? res.accessibility : r.kind === 'screen_recording' ? res.screen_recording : r.kind === 'automation' ? (res.automation[r.target!] ?? 'unknown') : 'granted';
+        const raw: PermState = r.kind === 'accessibility' ? res.accessibility : r.kind === 'screen_recording' ? res.screen_recording : r.kind === 'automation' ? (own(res.automation, r.target!) ?? 'unknown') : 'granted';
         // "cannot tell" falls back to what setup / doctor recorded for this host; a definite no is never overridden by a record
         const state: PermState = raw === 'unknown' && sameHost && rec.recorded[permKey(r)] ? 'granted' : raw;
         cache.set(permKey(r), { state, at: now() });
@@ -312,7 +313,7 @@ export function createPermissionPolicy(o: PolicyOptions): PermissionPolicy {
       if (!o.active || !o.unattended) return b;
       const self = this; const raw = b as any; const out: any = { ...raw };
       for (const k of Object.keys(raw)) {
-        const f = raw[k]; const reqs = BACKEND_CALL_REQS[k];
+        const f = raw[k]; const reqs = own(BACKEND_CALL_REQS, k);
         if (typeof f !== 'function' || !reqs) continue;
         out[k] = async (...args: any[]) => { const r = reqs(args); if (r.length) await self.enforce(r, k); return f.apply(raw, args); };
       }
@@ -345,8 +346,8 @@ export async function collectStatus(o: { probe: PermProbe; host?: HostApp; unatt
   const rows: StatusRow[] = [
     { id: 'accessibility', kind: 'accessibility', state: res.accessibility, label: 'Accessibility', allows: PERM_ALLOWS.accessibility, needed_for: NEEDED_FOR.accessibility },
     { id: 'screen_recording', kind: 'screen_recording', state: res.screen_recording, label: 'Screen Recording', allows: PERM_ALLOWS.screen_recording, needed_for: NEEDED_FOR.screen_recording },
-    ...targets.map((t): StatusRow => ({ id: `automation:${t}`, kind: 'automation', target: t, state: res.automation[t] ?? 'unknown', label: `Automation: ${t}`, allows: PERM_ALLOWS.automation,
-      needed_for: NEEDED_FOR[`automation:${t}`] ?? ['osa scripts / AppleScript fallbacks that talk to this app'], ...(res.detail?.[t] ? { note: res.detail[t] } : {}) })),
+    ...targets.map((t): StatusRow => ({ id: `automation:${t}`, kind: 'automation', target: t, state: own(res.automation, t) ?? 'unknown', label: `Automation: ${t}`, allows: PERM_ALLOWS.automation,
+      needed_for: own(NEEDED_FOR, `automation:${t}`) ?? ['osa scripts / AppleScript fallbacks that talk to this app'], ...(own(res.detail ?? {}, t) ? { note: own(res.detail ?? {}, t) } : {}) })),
     { id: 'input_monitoring', kind: 'input_monitoring', state: 'granted', label: 'Input Monitoring', allows: PERM_ALLOWS.input_monitoring, needed_for: [], note: 'not used: this tool posts events, it never listens to the keyboard' },
   ];
   for (const r of rows) if (r.state === 'unknown' && rec?.recorded[r.id] && r.kind !== 'input_monitoring') r.note = `${r.note ? r.note + '; ' : ''}recorded as granted by ${rec.recorded[r.id].via} on ${rec.recorded[r.id].at.slice(0, 10)} (the silent check cannot tell)`;

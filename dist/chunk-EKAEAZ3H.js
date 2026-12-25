@@ -13,7 +13,7 @@ import {
   splitTypeText,
   toAxEl,
   wheelDelta
-} from "./chunk-PWQAHFZV.js";
+} from "./chunk-B5QQ3GKT.js";
 
 // src/backends/windows.ts
 import { spawn, execFileSync } from "node:child_process";
@@ -356,4 +356,4 @@ export {
   windowsBackend,
   runWindowsDoctor
 };
-//# sourceMappingURL=chunk-K2PCBSLB.js.map
+//# sourceMappingURL=chunk-EKAEAZ3H.js.map

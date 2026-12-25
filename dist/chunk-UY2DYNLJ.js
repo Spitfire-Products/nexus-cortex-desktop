@@ -13,4 +13,4 @@ export {
   CAPABILITIES,
   CAPABILITY_TABLE
 };
-//# sourceMappingURL=chunk-TJEY56VJ.js.map
+//# sourceMappingURL=chunk-UY2DYNLJ.js.map

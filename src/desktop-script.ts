@@ -3,6 +3,8 @@
 // Fastest-path order the tool teaches: native hotkey → menu by name → created app shortcut → script/macro → clicks.
 // Everything here is side-effect free and unit-tested on Linux; the macOS calls live in desktop.ts.
 
+import { own } from './own.js';
+
 /** Standard shortcuts by intent. mac = macOS (Big Sur+), win = a Windows guest/desktop (used inside the Parallels VM). Notes say when a
  *  context is required. Function keys on a Mac laptop may need fn (System Preferences → Keyboard → "Use F1, F2 … as standard keys"). */
 export const HOTKEYS: Record<string, { mac?: string; win?: string; note?: string }> = {
@@ -54,7 +56,7 @@ export const HOTKEYS: Record<string, { mac?: string; win?: string; note?: string
 };
 export type HotkeyPlatform = 'mac' | 'win';
 export function hotkeyFor(name: string, platform: HotkeyPlatform): string {
-  const h = HOTKEYS[name];
+  const h = own(HOTKEYS, name);
   if (!h) throw new Error(`unknown hotkey "${name}" — list them with {action:"hotkey", list:true}`);
   const k = h[platform];
   if (!k) throw new Error(`hotkey "${name}" has no ${platform === 'mac' ? 'macOS' : 'Windows'} binding${h.note ? ` (${h.note})` : ''}`);
@@ -76,11 +78,11 @@ export function comboToKeyEquivalent(combo: string): string {
   const known = { cmd: '@', command: '@', super: '@', opt: '~', option: '~', alt: '~', ctrl: '^', control: '^', shift: '$' } as Record<string, string>;
   let out = '';
   for (const m of ['cmd', 'command', 'super', 'opt', 'option', 'alt', 'ctrl', 'control', 'shift']) if (mods.includes(m) && !out.includes(known[m])) out += known[m];
-  for (const m of mods) if (!(m in known)) throw new Error(`unknown modifier "${m}" (use cmd, opt/alt, ctrl, shift)`);
+  for (const m of mods) if (!Object.hasOwn(known, m)) throw new Error(`unknown modifier "${m}" (use cmd, opt/alt, ctrl, shift)`);
   if (!out.includes('@') && !out.includes('^')) throw new Error('an app shortcut needs cmd or ctrl (macOS ignores bare-key menu equivalents)');
   const f = /^f(\d{1,2})$/i.exec(key);
   if (f && +f[1] >= 1 && +f[1] <= 20) return out + FKEY(+f[1]);
-  const named = NAMED_EQUIV[key.toLowerCase()];
+  const named = own(NAMED_EQUIV, key.toLowerCase());
   if (named) return out + named;
   if ([...key].length !== 1) throw new Error(`key "${key}" — use one character, F1–F20, or Up/Down/Left/Right/Home/End/PageUp/PageDown/Return/Tab/Escape/Delete/Space`);
   return out + key.toLowerCase();
@@ -147,7 +149,7 @@ export function unquote(s: string): string {
   return t;
 }
 export function substitute(s: string, vars: Record<string, string>, line: number): string {
-  return s.replace(/\$\{([A-Za-z_][\w]*)\}/g, (_, n) => { if (!(n in vars)) throw new Error(`line ${line}: variable \${${n}} is not set`); return vars[n]; });
+  return s.replace(/\$\{([A-Za-z_][\w]*)\}/g, (_, n) => { if (!Object.hasOwn(vars, n)) throw new Error(`line ${line}: variable \${${n}} is not set`); return vars[n]; });
 }
 
 /** Quote-aware word split: foo "two words" k="a b" -> [foo, two words, k=a b] (a quoted value keeps its text, quotes dropped). */
@@ -205,6 +207,8 @@ export function parseLine(raw: string, line: number, opts: { /** native core bac
   const rest = sp < 0 ? '' : src.slice(sp + 1).trim();
   const words = rest.split(/\s+/).filter(Boolean);
   const A = (action: Record<string, unknown>): ScriptStep => ({ line, src, kind: 'action', action });
+  // native core: `left_click e3` is the same line as `click e3`
+  if (opts.core && verb === 'left_click' && words.length === 1 && /^e\d+$/.test(words[0])) return A({ action: 'left_click', ref: words[0] });
   switch (verb) {
     case 'hotkey': {   // hotkey NAME [platform=win|mac]  (0.5.1: the option only parsed on the direct action)
       if (!words[0]) throw new Error(`line ${line}: hotkey needs a name`);
@@ -393,7 +397,7 @@ export function validateScript(src: string, o: ValidateOptions): ValidateReport 
       const a = st.action as any;
       switch (a.action) {
         case 'hotkey': {
-          const plat = (a.platform ?? o.platform) as HotkeyPlatform, h = HOTKEYS[a.name];
+          const plat = (a.platform ?? o.platform) as HotkeyPlatform, h = own(HOTKEYS, String(a.name));
           if (!h) { const sug = closest(a.name, Object.keys(HOTKEYS)); add(ln, 'error', `unknown hotkey "${a.name}"`, sug.length ? `did you mean ${sug.join(' / ')}?` : 'hotkey {list:true} shows the catalog'); }
           else if (!h[plat]) add(ln, 'error', `hotkey "${a.name}" has no ${plat === 'mac' ? 'macOS' : 'Windows'} binding`, h.note);
           break;

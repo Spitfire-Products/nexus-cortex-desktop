@@ -23,10 +23,11 @@ import {
   verbsEnabled,
   webKeyToCombo,
   wheelNotches
-} from "./chunk-Q2K74OXL.js";
+} from "./chunk-YKAOWSYK.js";
 import "./chunk-HGVXLXW5.js";
-import "./chunk-TJEY56VJ.js";
-import "./chunk-X4BAL5BW.js";
+import "./chunk-UY2DYNLJ.js";
+import "./chunk-Z3QIS36H.js";
+import "./chunk-DAFMYE6V.js";
 export {
   ADDRESSED_VERBS,
   APP_ARG,

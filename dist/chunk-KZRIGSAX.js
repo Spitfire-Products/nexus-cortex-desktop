@@ -23,7 +23,7 @@ import {
   toDeskWin,
   toStackWin,
   windowsText
-} from "./chunk-VN7ZNZIH.js";
+} from "./chunk-WTK7KVXL.js";
 
 // src/backends/native-core.ts
 import fs from "node:fs";
@@ -324,7 +324,7 @@ var NativeCoreClient = class {
       } catch (e) {
         if (e instanceof Closed) throw lost(`the desktop core closed the connection before it answered ${o.what}.`);
         if (e?.name === "Timeout") throw lost(`${e.message} (${o.what}).`);
-        if (o.act && e?.unreadableReply) throw lost(`the answer to ${o.what} could not be read: ${e.message}.`);
+        if (o.act && e?.unreadableReply) throw new Error(`uncertain: ${CORE_UNKNOWN_OUTCOME} \u2014 the answer to ${o.what} could not be read: ${e.message}. The act may or may not have happened: scan before repeating.`);
         throw e;
       }
       if (!reply.ok) {
@@ -332,7 +332,7 @@ var NativeCoreClient = class {
         throw new CoreRefusal(e.message, e.code);
       }
       const r = reply.result;
-      if (!r || typeof r !== "object" || !r.result || typeof r.result !== "object") throw noResult(o.what);
+      if (!r || typeof r !== "object" || !r.result || typeof r.result !== "object") throw noResult(o.what, o.act);
       return r;
     };
     const p = this.chain.then(run, run);
@@ -354,9 +354,16 @@ function nativeCoreBackend(apps, o = {}) {
   const notAvailable = (what) => new Error(`${what} is not available on this backend (${name}): the desktop core does not offer it. Nothing was sent.`);
   const roster = async () => checkRoster((await client.call("roster", {}, { what: "the window list" })).result);
   const verb = async (v, args, o2 = {}) => (await client.call("act", { verb: v, args }, { what: v, ...o2 })).result;
-  const act = (v, args, timeoutMs) => verb(v, args, { act: true, ...timeoutMs ? { timeoutMs } : {} });
+  let fresh = null;
+  const act = (v, args, timeoutMs) => {
+    fresh = null;
+    return verb(v, args, { act: true, ...timeoutMs ? { timeoutMs } : {} });
+  };
   const front = (r) => r.windows.find((w) => w.id === r.front);
   const int = (n) => Math.round(n);
+  const asTarget = (w) => ({ id: w.id, app: w.app, pid: w.pid ?? null, title: w.title ?? "" });
+  let lastFocus = null;
+  const appName = (s) => s.toLowerCase().replace(/\.app$/, "");
   const findWindow = (r, target, title) => {
     const t = target.toLowerCase(), has = (w) => !title || (w.title ?? "").toLowerCase().includes(title.toLowerCase());
     const rows = r.windows.filter((w) => !w.own);
@@ -450,7 +457,72 @@ function nativeCoreBackend(apps, o = {}) {
     async focus(target, opts) {
       const w = findWindow(await roster(), target, opts?.title);
       if (!w) throw new Error(`no window matches ${JSON.stringify(target)}${opts?.title ? ` with the title ${JSON.stringify(opts.title)}` : ""} (the desktop core's window list)`);
+      lastFocus = null;
       await act("windowAction", { action: "focus", windowId: w.id });
+      lastFocus = asTarget(w);
+    },
+    lastFocused: () => lastFocus,
+    forgetList() {
+      fresh = null;
+    },
+    async windowOf(q) {
+      const rows = (await roster()).windows.filter((w) => !w.own);
+      let hits = q.id ? rows.filter((w) => w.id === q.id) : rows.filter((w) => w.app === q.app && (w.title ?? "") === q.title);
+      if (hits.length !== 1) throw new CoreRefusal("no_target: the script's window could not be told (the window of that scan is gone, or two look alike): scan again; nothing was sent", "no_target");
+      return asTarget(hits[0]);
+    },
+    async frontIsOf(t) {
+      const f = front(await roster());
+      return !!f && !f.own && appName(f.app) === appName(t.app) && (t.pid === null || (f.pid ?? null) === t.pid);
+    },
+    async holdWindow(t, h = {}) {
+      const tail = h.partial ? "the rest of this line was not sent" : "nothing was sent";
+      const which = `${t.app.slice(0, 40)}${t.title ? ` ${JSON.stringify(t.title.replace(/[\u0000-\u001f]+/g, " ").slice(0, 60))}` : ""}`;
+      const no = (code) => new CoreRefusal(`${code}: the script's window (${which}) is not in front and could not be brought there; ${tail}`, code);
+      const same = (w2) => !w2.own && w2.id === t.id && w2.app === t.app && (w2.pid ?? null) === t.pid;
+      let r = await roster();
+      let w;
+      if (t.id !== null) w = r.windows.find(same);
+      else {
+        for (let i = 0; ; i++) {
+          const f = front(r), mine = r.windows.filter((x) => !x.own && !x.minimized && appName(x.app) === appName(t.app));
+          w = f && mine.includes(f) ? f : mine.length === 1 ? mine[0] : void 0;
+          if (w || i >= 8) break;
+          await new Promise((res) => setTimeout(res, 250));
+          r = await roster();
+        }
+      }
+      if (!w) throw h.bring === false ? new CoreRefusal(`no_target: the script's window (${which}) is gone; ${tail}`, "no_target") : no("no_target");
+      const found = w.id, now = t.id !== null ? t : asTarget(w);
+      if (h.bring === false) return { w: now, brought: false };
+      let brought = false;
+      if (r.front !== found) {
+        let code = "not_front";
+        try {
+          await act("windowAction", { action: "focus", windowId: found });
+          brought = true;
+        } catch (e) {
+          if (e instanceof CoreRefusal) {
+            if (["stopped", "revoked", "expired", "bad_token"].includes(e.code)) throw e;
+            code = e.code;
+          } else if (!/^uncertain: /.test(String(e?.message))) throw e;
+        }
+        for (let i = 0; ; i++) {
+          r = await roster();
+          if (r.front === found || i >= 3 || code !== "not_front") break;
+          await new Promise((res) => setTimeout(res, 150));
+        }
+        if (r.front !== found) throw no(code);
+      }
+      const at = r.windows.findIndex((x) => x.id === found && !x.own);
+      if (at < 0) throw no("no_target");
+      w = r.windows[at];
+      if (h.point) {
+        const p = h.point, holds = (x) => p.x >= x.at[0] && p.x < x.at[0] + x.size[0] && p.y >= x.at[1] && p.y < x.at[1] + x.size[1];
+        const why = !holds(w) ? "outside" : r.windows.some((x, i) => !x.own && !x.minimized && (i < at || x.layer > w.layer) && (x.app !== w.app || x.pid !== w.pid) && holds(x)) ? "covered" : "";
+        if (why) throw new CoreRefusal(`${why === "covered" ? "covered" : "no_target"}: that point is ${why === "covered" ? "under another application's window, not in" : "outside"} the script's window (${which}); ${tail}`, why === "covered" ? "covered" : "no_target");
+      }
+      return { w: now, brought };
     },
     async close() {
       client.close();
@@ -469,47 +541,119 @@ function nativeCoreBackend(apps, o = {}) {
     const appKey = (r, a) => a ? [...new Set(matching(r, a, "").map((w) => w.app.toLowerCase()))].sort().join("\n") : "";
     const frame = (w) => `${int(w.size[0])}x${int(w.size[1])} at ${int(w.at[0])},${int(w.at[1])}`;
     const named = (w) => `${w.title ? JSON.stringify(w.title.replace(/[\u0000-\u001f]+/g, " ").slice(0, 60)) : "(untitled)"} ${frame(w)}`;
-    const listing = (lead, key, title, ws) => {
+    const another = (q, n) => q.how ? `${q.how === "snapshot" ? "root" : "container"}: "${(q.app ?? "<app>").slice(0, 40)}/${n}"` : `window: ${n}`;
+    const remember = (key, title, ws) => {
       held.set(key, { title, entries: ws.map((w) => ({ id: w.id, app: w.app, pid: w.pid ?? null, title: w.title ?? "", name: named(w) })) });
-      const several = new Set(ws.map((x) => x.app)).size > 1;
-      const rows = ws.map((w, i) => `#${i + 1} ${named(w)}${w.minimized ? " (minimised)" : ""}${several ? ` [${w.app.slice(0, 40)}]` : ""}`).join(", ");
-      const range = ws.length === 1 ? "1" : ws.length === 2 ? "1 or 2" : `1 to ${ws.length}`;
-      return new CoreRefusal(`${lead}${ws.length} window${ws.length === 1 ? " matches" : "s match"}: ${rows} (pass window: ${range}). Nothing was scanned: keep the same app and pass window: <number>`, "ambiguous_window");
+      fresh = key && new Set(ws.map((w) => w.app)).size === 1 ? { key, app: ws[0].app.toLowerCase() } : null;
     };
-    const pickWindow = async (q) => {
+    const titled = (w) => w.title ? JSON.stringify(w.title.replace(/[\u0000-\u001f]+/g, " ").slice(0, 60)) : "(untitled)";
+    const LIST_ROWS = 20, LIST_CHARS = 1400;
+    const listing = (q, lead, key, title, ws) => {
+      remember(key, title, ws);
+      const several = new Set(ws.map((x) => x.app)).size > 1;
+      const rows = [];
+      let length = 0;
+      for (const [i, w] of ws.entries()) {
+        const row = `#${i + 1} ${named(w)}${w.minimized ? " (minimised)" : ""}${several ? ` [${w.app.slice(0, 40)}]` : ""}`;
+        if (rows.length >= LIST_ROWS || rows.length && length + row.length > LIST_CHARS) break;
+        rows.push(row);
+        length += row.length + 2;
+      }
+      const rest = ws.length - rows.length;
+      const range = ws.length === 1 ? "1" : ws.length === 2 ? "1 or 2" : `1 to ${ws.length}`;
+      const pass = q.how ? `pass ${another(q, "N")}, N = ${range}` : `pass window: ${range}`;
+      const tail = q.how ? `Nothing was scanned: pass ${another(q, "<number>")}` : `Nothing was ${q.focus ? "focused" : "scanned"}: keep the same app and pass window: <number>`;
+      return new CoreRefusal(`${lead}${ws.length} window${ws.length === 1 ? " matches" : "s match"}: ${rows.join(", ")}${rest ? `, and ${rest} more: name a title` : ""} (${pass}). ${tail}`, "ambiguous_window");
+    };
+    const mainRoster = async () => {
+      try {
+        return checkRoster((await client.call("roster", { main: true }, { what: "the window list" })).result);
+      } catch (e) {
+        if (e instanceof CoreRefusal && ["stopped", "revoked", "expired", "bad_token"].includes(e.code)) throw e;
+        return null;
+      }
+    };
+    const pickWindow = async (q, prior) => {
       const given = q.window ?? "";
       if (!q.app && given === "") return null;
-      const r = await roster(), a = (q.app ?? "").toLowerCase(), t = String(given).toLowerCase();
-      const none = () => new Error(`no window matches ${JSON.stringify(q.app ?? "")} ${JSON.stringify(String(given))} (the desktop core's window list)`);
+      const r = await roster(), t = String(given).toLowerCase();
+      let a = (q.app ?? "").toLowerCase();
+      const none = () => new Error(`no window matches ${JSON.stringify((q.app ?? "").slice(0, 60))} ${JSON.stringify(String(given).slice(0, 60))} (the desktop core's window list)`);
+      if (!a && typeof given === "number" && prior) {
+        const l = held.get(prior.key), now = l ? matching(r, prior.app, l.title) : [];
+        if (l && appKey(r, prior.app) === prior.key && now.length === l.entries.length && now.every((w2, i) => w2.id === l.entries[i].id)) a = prior.app;
+      }
       if (a && !matching(r, a, "").length) throw none();
       const key = appKey(r, a), list = held.get(key);
       const byNumber = typeof given === "number" || /^\d{1,3}$/.test(given) && (!!list && Number(given) >= 1 && Number(given) <= list.entries.length || !matching(r, a, t).length);
       if (!byNumber) {
-        const hits = matching(r, a, t);
+        let hits = matching(r, a, t);
         if (!hits.length) throw none();
-        if (hits.length > 1) throw listing("", key, t, hits);
-        return { w: hits[0] };
+        if (hits.length === 1) return { w: hits[0] };
+        const exact = (w2) => w2.app.toLowerCase() === a;
+        const marked = a && !t && hits.every(exact) ? await mainRoster() : null;
+        if (marked) {
+          hits = matching(marked, a, "").filter(exact);
+          if (!hits.length) throw none();
+          if (hits.length === 1) return { w: hits[0] };
+          const mains = hits.filter((w2) => w2.main === true);
+          if (mains.length === 1) {
+            remember(appKey(marked, a), "", hits);
+            const where2 = `the main window (#${hits.indexOf(mains[0]) + 1} of ${hits.length}: ${titled(mains[0])})`;
+            const rows = [];
+            let length = 0, others = 0;
+            for (const [i, w2] of hits.entries()) {
+              if (w2 === mains[0]) continue;
+              others++;
+              const row = `#${i + 1} ${titled(w2)}`;
+              if (rows.length + 1 >= LIST_ROWS || rows.length && length + row.length > LIST_CHARS) continue;
+              rows.push(row);
+              length += row.length + 2;
+            }
+            const rest = others - rows.length;
+            return { w: mains[0], where: where2, pick: `${where2}; pass ${another(q, "<number>")} for another (the others: ${rows.join(", ")}${rest ? `, and ${rest} more: name a title` : ""})` };
+          }
+          throw listing(q, "", appKey(marked, a), "", hits);
+        }
+        throw listing(q, "", key, t, hits);
       }
       const n = Number(given), title = list?.title ?? "";
       const again = (lead) => {
         const now = matching(r, a, title);
         const ws = now.length ? now : matching(r, a, "");
-        return ws.length ? listing(lead, key, now.length ? title : "", ws) : none();
+        return ws.length ? listing(q, lead, key, now.length ? title : "", ws) : none();
       };
       if (!list) {
-        if (!a) throw new Error("no window list is held for this request (window: <number> picks from the list a scan returned): scan with app (or a window title) first. Nothing was scanned.");
-        throw again(`no window list is held for ${JSON.stringify(q.app)}: here it is. `);
+        if (!a) throw new Error(`no window list is held for this request (window: <number> picks from the list a scan returned): scan with app (or a window title) first. Nothing was ${q.focus ? "focused" : "scanned"}.`);
+        throw again(`no window list is held for ${JSON.stringify((q.app ?? a).slice(0, 40))}: here it is. `);
       }
       const entry = list.entries[n - 1];
       if (!entry) throw again(`there is no window ${n} in that list; the windows now: `);
       const w = r.windows.find((x) => !x.own && x.id === entry.id);
       const changed = !w ? "it is gone" : w.app !== entry.app || (w.pid ?? null) !== entry.pid ? "it belongs to another application now" : (w.title ?? "") !== entry.title ? "it has another title now" : "";
       if (!w || changed) throw again(`the listed window #${n} has changed: ${changed} (it was ${entry.name}); the windows now: `);
-      return { w, pick: `window #${n} of ${list.entries.length} listed: ${named(w)}` };
+      const where = `window #${n} of ${list.entries.length} listed: ${named(w)}`;
+      return { w, pick: where, where };
+    };
+    b.focusListed = async (q) => {
+      const prior = fresh;
+      fresh = null;
+      const hit = await pickWindow({ ...q, focus: true }, prior);
+      lastFocus = null;
+      await act("windowAction", { action: "focus", windowId: hit.w.id });
+      lastFocus = asTarget(hit.w);
+      return hit.pick ?? named(hit.w);
     };
     b.axScan = async (q) => {
       const t0 = Date.now();
-      const hit = await pickWindow(q);
+      const prior = fresh;
+      fresh = null;
+      let hit;
+      if (q.id) {
+        const w = (await roster()).windows.find((x) => !x.own && x.id === q.id);
+        if (!w) throw new CoreRefusal("no_target: the script's window is gone; nothing was sent", "no_target");
+        hit = { w };
+      } else hit = await pickWindow(q, prior);
       const limit = Math.max(1, Math.min(2e3, int(q.max ?? 250)));
       const s = (await client.call("tree", { limit, ...hit ? { container: hit.w.id } : {} }, { what: "the element scan", timeoutMs: Math.max(cfg.timeoutMs, q.budget_ms ?? 0) })).result;
       const n = ++scans;
@@ -518,7 +662,8 @@ function nativeCoreBackend(apps, o = {}) {
       const els = rows.map((row, i) => readElement(row, [n, i], "the element scan"));
       const stateId = String(s.state_id), app = String(s.app ?? ""), title = String(s.title ?? "");
       scan = { n, stateId, refs: rows.map((x) => x.ref), els };
-      return { app, window: title, els, ...hit?.pick ? { pick: hit.pick, wid: localWindowId(hit.w.id) } : {}, truncated: Number(s.more) > 0, ms: Date.now() - t0 };
+      const coreId = hit?.w.id ?? (typeof s.window === "string" && /^[a-z][a-z0-9]*:\d+$/.test(s.window) ? s.window : void 0);
+      return { app, window: title, els, ...hit?.pick ? { pick: hit.pick, wid: localWindowId(hit.w.id) } : {}, ...hit?.where ? { where: hit.where } : {}, ...coreId ? { coreId } : {}, truncated: Number(s.more) > 0, ms: Date.now() - t0 };
     };
     b.axAct = async (q) => {
       const s = scan, [n, i] = q.path ?? [];
@@ -554,4 +699,4 @@ export {
   NativeCoreClient,
   nativeCoreBackend
 };
-//# sourceMappingURL=chunk-VVHBL2FS.js.map
+//# sourceMappingURL=chunk-KZRIGSAX.js.map

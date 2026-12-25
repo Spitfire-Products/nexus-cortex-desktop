@@ -23,7 +23,8 @@ import {
   toVirtual,
   uiaRoleToAx,
   wheelDelta
-} from "./chunk-PWQAHFZV.js";
+} from "./chunk-B5QQ3GKT.js";
+import "./chunk-DAFMYE6V.js";
 export {
   MOD_VK,
   SHELL_CANDIDATES,
