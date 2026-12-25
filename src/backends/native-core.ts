@@ -5,14 +5,16 @@
 //   * No fallback. What the core refuses stays refused, what it does not offer is "not available": no other route (synthetic input, AppleScript, xdotool) is ever taken instead.
 //     The one local read that does not go through the core is the pointer POSITION (the core has none, and the fail-safe spot needs it); it is given to the backend as `pointer`.
 //   * The guards of desktop.ts (stop file, fail-safe, lease, runaway, front window, launch allow-list, audit) wrap this backend as they wrap the others.
-//   * Nothing here logs, and no error names a token, a typed text or an element's value.
+//   * Nothing here logs, and no error names a token, a typed text or an element's value (a core message that repeats the request has them replaced).
+//   * Capture ids (0.16.1): `_run`, `_step`, `_task_id` go with every `tree` and `act` call when they are set and well formed. No task sentence is ever sent.
 import fs from 'node:fs';
 import net from 'node:net';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { DesktopBackend, TypeOpts } from '../backend.js';
 import type { AxEl, AxTree, DeskState, Pt, WindowStack } from '../observe.js';
-import { CORE_DEFAULT_TIMEOUT_MS, NATIVE_CORE_PROTOCOL_VERSION, START_HINT, CoreRefusal, LineSplitter, coreAxEl, coreKey, coreSocketForData, encodeCoreRequest, localWindowId, parseCoreReply,
-  pngFromBgrx, refusalOf, toDeskWin, toStackWin, windowsText, type CoreElement, type CoreOp, type CoreReply, type CoreRoster, type CoreWindow } from './native-core-protocol.js';
+import { CORE_DEFAULT_TIMEOUT_MS, CORE_UNKNOWN_OUTCOME, NATIVE_CORE_PROTOCOL_VERSION, START_HINT, CoreRefusal, LineSplitter, captureRunOk, captureStepOk, captureTaskOk, coreAxEl, coreKeys, coreSocketForData, encodeCoreRequest, localWindowId, noResult, parseCoreReply, scrubText,
+  pngFromBgrx, refusalOf, toDeskWin, toStackWin, windowsText, type CaptureIds, type CoreElement, type CoreOp, type CoreReply, type CoreRoster, type CoreWindow } from './native-core-protocol.js';
 
 export * from './native-core-protocol.js';
 
@@ -73,6 +75,8 @@ export function readCoreToken(file: string): string {
 }
 
 class Closed extends Error { constructor() { super('the desktop core closed the connection'); this.name = 'Closed'; } }
+/** The capture ids of one tool call. `step` is chosen at its first call to the core; `sent` = what went out; `bad` = the names of ids that were not sent because they are not well formed. */
+export type CaptureCall = { args: CaptureIds; wire?: Record<string, unknown>; sent: { run?: string; task_id?: string; step?: number }; bad: string[] };
 type Pending = { id: number; resolve: (r: CoreReply) => void; reject: (e: Error) => void };
 
 /** One connection to the core, one request at a time, a timeout per request, one reconnect when the connection was closed (a core ends an idle connection). An act is never sent twice. */
@@ -85,7 +89,36 @@ export class NativeCoreClient {
   hello: Record<string, any> | null = null;
   /** connections opened so far */
   connects = 0;
-  constructor(readonly cfg: NativeCoreConfig) {}
+  constructor(readonly cfg: NativeCoreConfig, private env: Env = process.env) {}
+
+  private calls = new AsyncLocalStorage<CaptureCall>();
+  private steps = new Map<string, number>();   // the last step of each run
+  /** A tool call: every request made inside `fn` carries the same ids and the same step. */
+  withCapture<T>(args: CaptureIds, fn: (call: CaptureCall) => Promise<T>): Promise<T> {
+    const call: CaptureCall = { args, sent: {}, bad: [] };
+    return this.calls.run(call, () => fn(call));
+  }
+  /** the ids of the tool call that is running, when there is one */
+  current(): CaptureCall | undefined { return this.calls.getStore(); }
+  private captureWire(): Record<string, unknown> {
+    const call = this.calls.getStore() ?? { args: {}, sent: {}, bad: [] } as CaptureCall;   // the backend used without the tool: one step per request
+    if (call.wire) return call.wire;
+    const wire: Record<string, unknown> = {};
+    const take = (name: 'run' | 'task_id', given: unknown, fromEnv: string | undefined, good: (v: unknown) => v is string) => {
+      const v = given ?? (fromEnv || undefined);
+      if (v === undefined || v === '') return;
+      if (good(v)) { wire[`_${name}`] = v; call.sent[name] = v; } else call.bad.push(name);
+    };
+    take('run', call.args.run, this.env.NEXUS_DESKTOP_CORE_RUN, captureRunOk);
+    take('task_id', call.args.task_id, this.env.NEXUS_DESKTOP_CORE_TASK_ID, captureTaskOk);
+    const run = call.sent.run;
+    let step: unknown = call.args.step;
+    if (step === undefined && run !== undefined) step = (this.steps.get(run) ?? 0) + 1;
+    if (step !== undefined) {
+      if (captureStepOk(step)) { wire._step = step; call.sent.step = step; if (run !== undefined) this.steps.set(run, step); } else call.bad.push('step');
+    }
+    return (call.wire = wire);
+  }
 
   private drop(err?: Error) {
     const s = this.sock; this.sock = null; const p = this.pending; this.pending = null;
@@ -139,19 +172,27 @@ export class NativeCoreClient {
     const r = await this.exchange('hello', {}, undefined, ms);
     if (!r.ok) {
       const e = r.error; this.drop();
-      if (/protocol version/i.test(e.message)) throw new CoreRefusal(`the desktop core refused the handshake: ${e.message}. This package speaks protocol version ${NATIVE_CORE_PROTOCOL_VERSION}: update one of them.`, 'version');
+      let words = ''; try { words = String(e.message); } catch { /* not readable: refusalOf says so */ }
+      if (/protocol version/i.test(words)) throw new CoreRefusal(`the desktop core refused the handshake: ${words}. This package speaks protocol version ${NATIVE_CORE_PROTOCOL_VERSION}: update one of them.`, 'version');
       throw refusalOf('the connection', e);
     }
-    if (r.result?.protocol !== NATIVE_CORE_PROTOCOL_VERSION) { this.drop(); throw versionRefusal(r.result?.protocol); }
+    if (!r.result) { this.drop(); throw new CoreRefusal('no_result: the core said ok to the handshake and gave no result; nothing else was sent', 'no_result'); }
+    if (r.result.protocol !== NATIVE_CORE_PROTOCOL_VERSION) { this.drop(); throw versionRefusal(r.result?.protocol); }
     this.hello = r.result;
   }
 
   /** `act` = the request changes the desktop: it is sent once, and a lost answer is reported as unknown, never retried. */
   call(op: CoreOp, args: Record<string, unknown>, o: { what: string; act?: boolean; timeoutMs?: number }): Promise<any> {
+    // the ids are read here, in the caller's context (the request itself waits its turn in the chain)
+    if (op === 'tree') args = { ...args, ...this.captureWire() };
+    else if (op === 'act') args = { ...args, args: { ...(args.args as object), ...this.captureWire() } };
+    const typed = (args.args as { text?: unknown } | undefined)?.text;
+    const texts = typeof typed === 'string' ? [typed] : [];
     const run = async () => {
       const token = readCoreToken(this.cfg.tokenFile);
       const ms = o.timeoutMs ?? this.cfg.timeoutMs;
       const unknown = o.act ? ` Whether ${o.what} was done is NOT known: read the screen again before repeating.` : '';
+      const lost = (m: string) => new Error(o.act ? `uncertain: ${CORE_UNKNOWN_OUTCOME} — ${m}${unknown}` : m);
       try {
         if (!this.sock) await this.connect(ms);
         else if (o.act) {   // before an act on a connection that has been open for a while: is it still there? (an act is not repeated, so find out first)
@@ -171,16 +212,18 @@ export class NativeCoreClient {
           await this.connect(ms); reply = await this.exchange(op, args, token, ms);   // a read, once more on a new connection
         }
       } catch (e: any) {
-        if (e instanceof Closed) throw new Error(`the desktop core closed the connection before it answered ${o.what}.${unknown}`);
-        if (e?.name === 'Timeout') throw new Error(`${e.message} (${o.what}).${unknown}`);
+        if (e instanceof Closed) throw lost(`the desktop core closed the connection before it answered ${o.what}.`);
+        if (e?.name === 'Timeout') throw lost(`${e.message} (${o.what}).`);
         throw e;
       }
       if (!reply.ok) {
-        const e = refusalOf(o.what, reply.error);
-        e.message = e.message.split(token).join('<token>');
-        throw e;
+        // the core may repeat the request: the token and the typed text are replaced in its words; its `data` is not passed on
+        const e = refusalOf(o.what, reply.error, (words) => scrubText(words.split(token).join('<token>'), texts));
+        throw new CoreRefusal(e.message, e.code);
       }
-      return reply.result;
+      const r = reply.result;
+      if (!r || typeof r !== 'object' || !r.result || typeof r.result !== 'object') throw noResult(o.what);
+      return r;
     };
     const p = this.chain.then(run, run); this.chain = p.catch(() => undefined); return p;
   }
@@ -202,7 +245,7 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
   if (platform === 'win32') throw new Error('the native core backend has no Windows side yet: unset NEXUS_DESKTOP_CORE to use the Windows backend. Nothing was started.');
   const cfg = resolveNativeCoreConfig(env, o);
   checkCoreSocket(cfg.socketPath); readCoreToken(cfg.tokenFile);   // a missing core or an unsafe file is said at start, not at the first click
-  const client = new NativeCoreClient(cfg);
+  const client = new NativeCoreClient(cfg, env);
   const mac = platform === 'darwin';
   const name = `${mac ? 'macos' : 'x11'} native core`;
   const notAvailable = (what: string) => new Error(`${what} is not available on this backend (${name}): the desktop core does not offer it. Nothing was sent.`);
@@ -245,7 +288,7 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
       if (opts?.via === 'paste') { if (opts.pasteKey) throw notAvailable('a chosen paste key'); await act('paste', { text }, ms); return; }
       await act('type', { text }, ms);
     },
-    async key(combo) { const all = combo.trim().split(/\s+/).filter(Boolean).map(coreKey); for (const k of all) await act('keypress', { key: k.key, modifiers: k.modifiers }); },
+    async key(combo) { for (const k of coreKeys(combo)) await act('keypress', { key: k.key, modifiers: k.modifiers }); },   // all are checked before the first is sent
     async cursor() { if (!o.pointer) throw notAvailable('the pointer position'); return o.pointer(); },
     async launch(app) {
       if (!apps.includes(app) || app.includes('|')) throw new Error(`"${app}" is not in the launch allow-list (${apps.join(', ')}); set NEXUS_BROWSER_DESKTOP_APPS to change it`);
@@ -297,8 +340,10 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
       const read = async () => coreAxEl(await verb('grab', at) as CoreElement, q.path);
       if (q.act === 'get') return { ...(await read()), ok: true };
       if (q.act === 'press') { const r = await act('click', at); return { ...s.els[i], ok: true, note: r?.via === 'element' ? 'element action' : 'synthetic click' }; }
-      await act('type', { ...at, text: String(q.value ?? ''), clear: true }, cfg.timeoutMs + String(q.value ?? '').length * 20);
-      return { ...(await read()), ok: true };
+      // `set` empties the element first; `insert` does not: the text goes in at the caret (the core uses the element's own insert action where it has one)
+      await act('type', { ...at, text: String(q.value ?? ''), clear: q.act !== 'insert' }, cfg.timeoutMs + String(q.value ?? '').length * 20);
+      try { return { ...(await read()), ok: true }; }
+      catch (e: any) { return { ...s.els[i], v: '', ok: true, note: `read back failed (${e instanceof CoreRefusal ? e.code : 'no answer'})` }; }   // the act was done: the read is what failed
     };
   }
   return b;

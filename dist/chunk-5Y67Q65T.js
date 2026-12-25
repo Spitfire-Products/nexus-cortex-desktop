@@ -4,7 +4,13 @@ import {
 import {
   nativeCoreBackend,
   nativeCoreLever
-} from "./chunk-XPWPNKAU.js";
+} from "./chunk-JV3E2ROX.js";
+import {
+  CORE_REASONS,
+  CoreRefusal,
+  coreKeys,
+  isPrintableKey
+} from "./chunk-IC4SPJBZ.js";
 import {
   RunawayGuard,
   appendLedger,
@@ -45,7 +51,7 @@ import {
   diffState,
   isDialogWin,
   mergeLight
-} from "./chunk-CYQRJW6J.js";
+} from "./chunk-WVP2DYUT.js";
 import {
   AX,
   SETUP_COMMAND,
@@ -223,7 +229,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.16.0";
+var VERSION = "0.16.1";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -562,8 +568,14 @@ function x11Backend(display, apps) {
     },
     async launch(app) {
       if (!apps.includes(app)) throw new Error(`"${app}" is not in the launch allow-list (${apps.join(", ")}); set NEXUS_BROWSER_DESKTOP_APPS to change it`);
-      const c = spawn(app, [], { env, detached: true, stdio: "ignore" });
-      c.unref();
+      await new Promise((done, refuse) => {
+        const c = spawn(app, [], { env, detached: true, stdio: "ignore" });
+        c.on("error", (e) => refuse(new Error(e?.code === "ENOENT" ? `"${app}" is not installed on this computer (no program of that name was found): nothing was started` : `"${app}" could not be started (${e?.code ?? "error"}): nothing was started`)));
+        c.once("spawn", () => {
+          c.unref();
+          done();
+        });
+      });
     },
     async windows() {
       const ids = String(await xdo("search", "--onlyvisible", "--name", ".").catch(() => Buffer.from(""))).trim().split("\n").filter(Boolean);
@@ -1184,6 +1196,23 @@ function createDesktop(o) {
   const pointer = () => (pointerReader ??= process.platform === "darwin" ? macBackend(apps) : x11Backend(x11Display(), apps)).cursor();
   const rawBackend = o.backend ?? (coreOn ? nativeCoreBackend(apps, { pointer }) : macReal ? macBackend(apps, void 0, hooks) : winReal ? windowsBackend(apps) : x11Backend(x11Display(), apps));
   const gated = rawBackend.gated === true;
+  const coreClient = gated ? rawBackend.client : void 0;
+  const auditError = (m, e) => {
+    const c = gated ? /^([a-z][a-z0-9_]*): /.exec(m)?.[1] ?? /the desktop core (?:refused|could not say)[^(]*\(([a-z0-9_]+)\)/.exec(m)?.[1] : void 0;
+    if (c && (c in CORE_REASONS || c === "no_result")) return c;
+    const engine = gated && [SyntaxError, RangeError, TypeError, ReferenceError, URIError, EvalError].some((k) => e instanceof k);
+    return engine ? `internal error (${e.constructor.name})` : m.slice(0, 300);
+  };
+  const coreFields = (cap) => coreClient ? { ...cap?.sent ?? {}, ...coreClient.hello?.capture_on === true ? { capture: "on" } : {} } : {};
+  const loggedKey = (t) => {
+    if (!gated) return t;
+    try {
+      const k = coreKeys(String(t ?? ""));
+      return k.some(isPrintableKey) ? "char" : String(t);
+    } catch {
+      return void 0;
+    }
+  };
   policy = createPermissionPolicy({ active: macReal || !!o.permissionProbe, unattended, home: o.home, probe: o.permissionProbe ?? (macReal ? macProbe() : void 0), host: o.hostApp ?? detectHostApp() });
   const backend = policy.wrap(rawBackend);
   const maxW = o.maxWidth ?? Number(process.env.NEXUS_BROWSER_DESKTOP_MAX_WIDTH ?? 1280);
@@ -1674,10 +1703,13 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
     return lastScan;
   };
   const AX_ONLY = "scan/grab/press/set_value read the macOS Accessibility tree \u2014 not available here (X11: AT-SPI not wired yet). Inside a Parallels Windows guest the guest's controls are invisible to macOS: use screenshot/zoom + keyboard/macros there.";
+  const refOf = (el, i) => el.ref ?? `e${i + 1}`;
+  const interactive = (el) => AX_INTERACTIVE.has(el.r.startsWith("AX") ? el.r : `AX${el.r}`);
+  const cutNote = (el) => el.vc ? `value cut at ${[...el.v].length} of ${el.vc} characters` : "";
   const refEl = (ref) => {
     if (!ensureScan()) throw new Error('no scan yet \u2014 run {action:"scan"} first (refs come from the most recent scan)');
     const m = /^e(\d+)$/.exec(String(ref ?? ""));
-    const el = m ? lastScan.els[Number(m[1]) - 1] : void 0;
+    const el = m ? lastScan.els.find((x, i) => refOf(x, i) === `e${Number(m[1])}`) : void 0;
     if (!el) throw new Error(`unknown ref "${ref}" (last scan has e1\u2013e${lastScan.els.length})`);
     return el;
   };
@@ -1697,7 +1729,7 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
   const elLine = (el, i, g) => {
     const [cx, cy] = centerPx(el, g);
     const label = el.t || el.d;
-    return `e${i + 1}	${el.r.replace(/^AX/, "")}${el.sr ? `/${el.sr.replace(/^AX/, "")}` : ""}	${label ? JSON.stringify(label.slice(0, 80)) : "-"}	@[${cx},${cy}] ${Math.round(el.w / g.f)}\xD7${Math.round(el.h / g.f)}${el.v && el.v !== label ? `	value=${JSON.stringify(el.v.slice(0, 60))}` : ""}${el.e ? "" : "	(disabled)"}${el.f ? "	(focused)" : ""}`;
+    return `${refOf(el, i)}	${el.r.replace(/^AX/, "")}${el.sr ? `/${el.sr.replace(/^AX/, "")}` : ""}	${label ? JSON.stringify(label.slice(0, 80)) : "-"}	@[${cx},${cy}] ${Math.round(el.w / g.f)}\xD7${Math.round(el.h / g.f)}${el.v && el.v !== label ? `	value=${JSON.stringify(el.v.slice(0, 60))}` : ""}${el.vc ? `	(${cutNote(el)})` : ""}${el.e ? "" : "	(disabled)"}${el.f ? "	(focused)" : ""}`;
   };
   const pxRect = (x, y, w, h, f) => [x, y, w, h].every((v) => typeof v === "number" && Number.isFinite(v)) ? { x: Math.round(x / f), y: Math.round(y / f), w: Math.round(w / f), h: Math.round(h / f) } : { x: 0, y: 0, w: 0, h: 0 };
   async function verbWindows(g) {
@@ -1782,7 +1814,8 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
     const [cx, cy] = centerPx(el, g);
     const sec = secure(el);
     return {
-      ref: `e${i + 1}`,
+      ref: refOf(el, i),
+      ...el.vc ? { value_note: cutNote(el) } : {},
       role: el.r.replace(/^AX/, ""),
       ...el.sr ? { sub: el.sr.replace(/^AX/, "") } : {},
       name: (el.t || el.d || "").slice(0, 80),
@@ -1793,7 +1826,7 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
       h: Math.round(el.h / g.f),
       ...el.e ? {} : { disabled: true },
       ...el.f ? { focused: true } : {},
-      interactive: AX_INTERACTIVE.has(el.r)
+      interactive: interactive(el)
     };
   };
   const guestDir = o.guestDir ?? process.env.NEXUS_BROWSER_GUEST_DIR ?? path2.join(os2.homedir(), "nexus-guest-bridge");
@@ -2942,7 +2975,7 @@ ${v.line}` : ""}`;
     const cand = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().replace(/ax/g, "").includes(role) : true) && (el.w > 0 || el.h > 0 || !role));
     const text = (el) => [el.t, el.d].map((x) => (x ?? "").toLowerCase());
     const hit = cand.find(({ el }) => text(el).includes(want)) ?? cand.find(({ el }) => text(el).some((x) => x && x.includes(want)));
-    return hit ? { ref: `e${hit.i + 1}`, el: hit.el } : null;
+    return hit ? { ref: refOf(hit.el, hit.i), el: hit.el } : null;
   }
   async function resolveRef(a) {
     const hit = await findElement({ role: a.role, label: String(a.label) });
@@ -2952,6 +2985,7 @@ ${v.line}` : ""}`;
   async function act(a) {
     const t0 = Date.now();
     if (gated && /^(osa|macshortcut|guest_[a-z_]+)$/.test(a.action)) throw new Error(`${a.action} is not available with the native core backend: it would reach the computer around the core's gate. Nothing was run.`);
+    if (gated && a.action === "key" && typeof a.text === "string" && a.text) coreKeys(a.text);
     if (a.action === "lease") return leaseOp(a);
     if (a.action === "ack_runaway") {
       const r = runaway.ack(a.reason);
@@ -3058,7 +3092,7 @@ ${hotkeyCatalog(platformOf(a))}` }] };
         first = await shotWithFront();
       } catch (e) {
         if (!gated) throw e;
-        return { content: [text(`${msg}${settled} \u2014 done, but no screenshot: ${String(e?.message ?? e).slice(0, 300)}`)] };
+        return { content: [text(`${msg}${settled} \u2014 done, but no screenshot: ${String(e?.message ?? e).slice(0, 500)}`)] };
       }
       let { s, front } = first;
       if (settledHash && settledHash.outcome !== "cap" && process.env.NEXUS_DESKTOP_SETTLE_VERIFY !== "0") {
@@ -3181,7 +3215,7 @@ ${hotkeyCatalog(platformOf(a))}` }] };
         persist(axScanFile, lastScan);
         const f = a.filter ?? {};
         const q2 = typeof f.hasText === "string" ? f.hasText.toLowerCase() : null;
-        const rows = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (f.interactive ? AX_INTERACTIVE.has(el.r) : true) && (f.role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().includes(String(f.role).toLowerCase().replace(/^ax/, "")) : true) && (q2 ? `${el.t}
+        const rows = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (f.interactive ? interactive(el) : true) && (f.role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().includes(String(f.role).toLowerCase().replace(/^ax/, "")) : true) && (q2 ? `${el.t}
 ${el.d}
 ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0));
         const shown = rows.slice(0, a.limit ?? 120);
@@ -3201,12 +3235,13 @@ ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w >
         const live = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: "get" });
         const i = lastScan.els.indexOf(el);
         return { content: [text(JSON.stringify({
-          ref: `e${i + 1}`,
+          ref: refOf(el, i),
           role: live.r,
           subrole: live.sr || void 0,
           title: live.t,
           description: live.d || void 0,
           value: live.v,
+          ...live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {},
           help: live.help || void 0,
           enabled: live.e,
           focused: live.f,
@@ -3254,7 +3289,7 @@ ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w >
           const tree = await backend.axScan({ app: a.app, window: a.window, max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
           lastScan = { ...tree, at: Date.now() };
           persist(axScanFile, lastScan);
-          const rows2 = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (f.interactive ? AX_INTERACTIVE.has(el.r) : true) && (role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().includes(role) : true) && (q2 ? `${el.t}
+          const rows2 = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (f.interactive ? interactive(el) : true) && (role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().includes(role) : true) && (q2 ? `${el.t}
 ${el.d}
 ${secure(el) ? "" : el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0)).map(({ el, i }) => verbRow(el, i, g));
           let winHits = [];
@@ -3307,6 +3342,7 @@ ${x.app}`.toLowerCase().includes(q2) : true) && (role ? "window".includes(role) 
           name: live.t || live.d || "",
           ...live.d && live.t && live.d !== live.t ? { description: live.d } : {},
           value: sec ? "(hidden: secure field)" : live.v,
+          ...live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {},
           ...live.help ? { help: live.help } : {},
           enabled: live.e,
           focused: !!live.f,
@@ -3467,16 +3503,23 @@ ${hotkeyCatalog(platformOf(a))}`)] };
           await verifyAt(p, "press");
           return after(`pressed ${a.ref} by clicking its center (${r.note})`);
         }
-        return after(`pressed ${a.ref} (${el.r.replace(/^AX/, "")} ${JSON.stringify(el.t || el.d)}) via AXPress`);
+        return after(`pressed ${a.ref} (${el.r.replace(/^AX/, "")} ${JSON.stringify(el.t || el.d)}) via ${gated ? r.note : "AXPress"}`);
       }
       case "set_value": {
         if (!backend.axAct) throw new Error(AX_ONLY);
         if (typeof a.text !== "string") throw new Error("set_value needs text");
         if (!a.ref && a.label) a = { ...a, ref: await resolveRef(a) };
         const el = refEl(a.ref);
-        const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: "set", value: a.text });
-        const okv = r.v === a.text;
-        return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) \u2014 read back: matches` : `set ${a.ref}: read back DIFFERS (${r.v.length} chars) \u2014 the field may reformat or refuse direct set; use fill_field instead`)], ...okv ? {} : { isError: true } };
+        const insert = a.insert === true;
+        if (insert && !gated) throw new Error("set_value insert:true (text at the caret, nothing cleared) is on the native core backend only: nothing was sent. Without it, set_value replaces the value and type writes at the caret.");
+        const r = await backend.axAct({ app: lastScan.app, window: lastScan.window, path: el.p, act: insert ? "insert" : "set", value: a.text });
+        if (gated && r.note?.startsWith("read back failed")) return { content: [text(`${insert ? "inserted" : "set"} ${a.text.length} chars ${insert ? "into" : "on"} ${a.ref} \u2014 ${r.note}: scan and check before doing it again`)] };
+        if (insert) {
+          const back = r.v.includes(a.text) ? "read back: the value holds the inserted text" : r.vc ? `read back: ${cutNote(r)}, so the inserted text cannot be checked there` : `read back: the inserted text is NOT in the value (${r.v.length} chars): scan and check before inserting again`;
+          return { content: [text(`inserted ${a.text.length} chars into ${a.ref} at the caret, nothing cleared \u2014 ${back}`)] };
+        }
+        const okv = r.vc ? r.vc === [...a.text].length && a.text.startsWith(r.v) : r.v === a.text;
+        return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) \u2014 read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ""}` : `set ${a.ref}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) \u2014 the field may reformat or refuse direct set; use fill_field instead`)], ...okv ? {} : { isError: true } };
       }
       case "hotkey": {
         const combo = hotkeyFor(a.name, platformOf(a));
@@ -3552,11 +3595,11 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
                   frames.push({ png, ...pngWH(png) });
                 } else if (t === void 0 && /^(scan|grab)$/.test(action)) t = c.text;
               }
-              audit({ action, via: "script", ms: Date.now() - t1, ok: true, chars: typeof args.text === "string" && (action === "type" || action === "fill_field") ? args.text.length : void 0 });
+              audit({ action, via: "script", ms: Date.now() - t1, ok: true, ...coreFields(coreClient?.current()), chars: typeof args.text === "string" && (action === "type" || action === "fill_field") ? args.text.length : void 0 });
               return { ...t !== void 0 ? { text: t } : {}, frames };
             } catch (e) {
               const m = String(e?.message ?? e);
-              audit({ action, via: "script", ms: Date.now() - t1, ok: false, err_class: errClass(m), error: m.slice(0, 300) });
+              audit({ action, via: "script", ms: Date.now() - t1, ok: false, ...coreFields(coreClient?.current()), err_class: errClass(m), error: auditError(m, e) });
               throw e;
             }
           },
@@ -3704,6 +3747,77 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
     }
     throw new Error(`unknown action "${a.action}"`);
   }
+  async function handleCall(a0, opts, cap) {
+    const t0 = Date.now();
+    const argNotes = [];
+    const a = normalizeArgs(a0, argNotes);
+    if (a._bind) a._pre = {};
+    const bound = () => a._bind ? { state_id: a._bind.state_id, ...a._bind.state_id_given ? { state_id_given: a._bind.state_id_given } : {}, ref: a._bind.ref, ...typeof a._bind.acts === "number" ? { acts: a._bind.acts } : {}, preflight: summarizePreflight(a._pre), ...a._pre?.out ? { preflight_checks: a._pre.out } : {} } : {};
+    const base = () => ({
+      action: a.action,
+      ms: Date.now() - t0,
+      coordinate: a.coordinate,
+      key: a.action === "key" ? loggedKey(a.text) : void 0,
+      ...coreFields(cap),
+      ...bound(),
+      chars: (a.action === "type" || a.action === "fill_field" || a.action === "set_value" || a.action === "guest_set_value") && typeof a.text === "string" ? a.text.length : a.action === "verb_refuse" && Number.isFinite(a.chars) ? a.chars : void 0,
+      via: a.action === "type" || a.action === "fill_field" ? a.type_via ?? (a.char_delay_ms ? `keys+${a.char_delay_ms}ms` : "keys") : void 0,
+      app: a.app,
+      window: a.window,
+      shot: a.screenshot ?? void 0,
+      ...opts?.verb ? { verb: opts.verb } : {}
+    });
+    if (W.on && !READ_ONLY_ACTIONS.test(a.action) && !a.list && Date.now() - W.lastPollAt > 300 && process.env.NEXUS_BROWSER_DESKTOP_WATCH_PREPOLL !== "0")
+      await pollSerial().catch(() => {
+      });
+    const seqAtStart = evSeq;
+    const stale = /^(grab|press|set_value)$/.test(a.action) && a.ref ? staleNote("ax") : /^guest_(grab|press|set_value)$/.test(a.action) ? staleNote("guest") : null;
+    const decorate = async (r) => {
+      if (W.on && !READ_ONLY_ACTIONS.test(a.action) && !a.list) await pollSerial().catch(() => {
+      });
+      const extra = [stale, a.action === "context" || a.action === "watch" ? null : eventTrailer(seqAtStart)].filter(Boolean);
+      if (extra.length) r.content = [...r.content, { type: "text", text: extra.join("\n") }];
+      return r;
+    };
+    const noteArgs = (r) => {
+      if (argNotes.length) r.content = [...r.content, { type: "text", text: `arguments: ${argNotes.join("; ")}` }];
+      return r;
+    };
+    let dlg = [];
+    try {
+      if (!/^(stats|lease|macro|bus|info|verb_gate|verb_refuse|guest_.*)$/.test(a.action) && !(a.action === "app" && a.op !== "run") && !a.list) dlg = await openDialogs();
+      if (dlg.length && !READ_ONLY_ACTIONS.test(a.action)) {
+        const m = `${a.action} not performed: ${dialogMessage(dlg, true)}`;
+        audit({ ...base(), ok: false, err_class: "dialog_open", error: m.slice(0, 300), dialog: dlg.map((d) => d.proc) });
+        return noteArgs(await decorate({ content: [{ type: "text", text: `desktop ${a.action} failed: ${m}` }], isError: true }));
+      }
+      if (opts?.strictRead && READ_ONLY_ACTIONS.test(a.action)) await guard(true);
+      const r = await act(a);
+      if (a._pre?.out && !r.isError) r.content = [...r.content, { type: "text", text: `preflight: ${JSON.stringify(a._pre.out)}` }];
+      if (!r.isError) {
+        const trip = await runawayAfter(a).catch(() => null);
+        if (trip) r.content = [...r.content, { type: "text", text: trip }];
+      }
+      if (a.action !== "stats" && !(a.action === "verb_gate" && !r.isError)) audit({ ...base(), ok: !r.isError });
+      if (dlg.length) r.content = [...r.content, { type: "text", text: `NOTE: ${dialogMessage(dlg, false)}` }];
+      return noteArgs(await decorate(r));
+    } catch (e) {
+      let m = String(e?.message ?? e);
+      const windowsRefused = a.action === "windows" && (e?.code === "PERMISSION_REFUSED" || m.startsWith(WINDOWS_NOT_PERMITTED));
+      if (windowsRefused && !m.startsWith(WINDOWS_NOT_PERMITTED)) m = windowsRefusalText(Array.isArray(e?.missing) ? e.missing : [], policy.host);
+      else if (!dlg.length && /osascript|execution error|timed out|\(-\d+\)/i.test(m)) {
+        const rows = await openDialogs(true);
+        if (rows.length) {
+          dlg = rows;
+          m = `${dialogMessage(rows, false)} (the call failed: ${m.slice(0, 140)})`;
+        }
+      }
+      const code = gated && e instanceof CoreRefusal ? e.code : void 0;
+      audit({ ...base(), ok: false, err_class: errClass(m), error: auditError(m, e), ...code ? { code } : {}, ...e?.needs ? { needs: e.needs } : {} });
+      const bare = windowsRefused || gated && (code && m.startsWith(`${code}: `) || m.startsWith("uncertain: "));
+      return noteArgs(await decorate({ content: [{ type: "text", text: bare ? m : `desktop ${a.action} failed: ${m}` }], isError: true }));
+    }
+  }
   if (/^(1|true|on)$/i.test(process.env.NEXUS_BROWSER_DESKTOP_WATCH ?? "")) void startWatch({}).catch(() => {
   });
   return {
@@ -3723,72 +3837,12 @@ ${lines.join("\n")}${softNote}`), ...rep.frames.flatMap(framePart));
     },
     /** opts.strictRead (0.15, the NexusSense verbs): a READ-ONLY action is refused while the agent is stopped, exactly like a mutating one; opts.verb is recorded in the audit row. Default: unchanged. */
     async handle(a0, opts) {
-      const t0 = Date.now();
-      const argNotes = [];
-      const a = normalizeArgs(a0, argNotes);
-      if (a._bind) a._pre = {};
-      const bound = () => a._bind ? { state_id: a._bind.state_id, ...a._bind.state_id_given ? { state_id_given: a._bind.state_id_given } : {}, ref: a._bind.ref, ...typeof a._bind.acts === "number" ? { acts: a._bind.acts } : {}, preflight: summarizePreflight(a._pre), ...a._pre?.out ? { preflight_checks: a._pre.out } : {} } : {};
-      const base = () => ({
-        action: a.action,
-        ms: Date.now() - t0,
-        coordinate: a.coordinate,
-        key: a.action === "key" ? a.text : void 0,
-        ...bound(),
-        chars: (a.action === "type" || a.action === "fill_field" || a.action === "set_value" || a.action === "guest_set_value") && typeof a.text === "string" ? a.text.length : a.action === "verb_refuse" && Number.isFinite(a.chars) ? a.chars : void 0,
-        via: a.action === "type" || a.action === "fill_field" ? a.type_via ?? (a.char_delay_ms ? `keys+${a.char_delay_ms}ms` : "keys") : void 0,
-        app: a.app,
-        window: a.window,
-        shot: a.screenshot ?? void 0,
-        ...opts?.verb ? { verb: opts.verb } : {}
+      if (!coreClient) return handleCall(a0, opts);
+      return coreClient.withCapture({ run: a0?.run, task_id: a0?.task_id, step: a0?.step }, async (call) => {
+        const r = await handleCall(a0, opts, call);
+        if (call.bad.length) r.content = [...r.content, { type: "text", text: `capture id not sent (not in the core's format): ${call.bad.join(", ")}` }];
+        return r;
       });
-      if (W.on && !READ_ONLY_ACTIONS.test(a.action) && !a.list && Date.now() - W.lastPollAt > 300 && process.env.NEXUS_BROWSER_DESKTOP_WATCH_PREPOLL !== "0")
-        await pollSerial().catch(() => {
-        });
-      const seqAtStart = evSeq;
-      const stale = /^(grab|press|set_value)$/.test(a.action) && a.ref ? staleNote("ax") : /^guest_(grab|press|set_value)$/.test(a.action) ? staleNote("guest") : null;
-      const decorate = async (r) => {
-        if (W.on && !READ_ONLY_ACTIONS.test(a.action) && !a.list) await pollSerial().catch(() => {
-        });
-        const extra = [stale, a.action === "context" || a.action === "watch" ? null : eventTrailer(seqAtStart)].filter(Boolean);
-        if (extra.length) r.content = [...r.content, { type: "text", text: extra.join("\n") }];
-        return r;
-      };
-      const noteArgs = (r) => {
-        if (argNotes.length) r.content = [...r.content, { type: "text", text: `arguments: ${argNotes.join("; ")}` }];
-        return r;
-      };
-      let dlg = [];
-      try {
-        if (!/^(stats|lease|macro|bus|info|verb_gate|verb_refuse|guest_.*)$/.test(a.action) && !(a.action === "app" && a.op !== "run") && !a.list) dlg = await openDialogs();
-        if (dlg.length && !READ_ONLY_ACTIONS.test(a.action)) {
-          const m = `${a.action} not performed: ${dialogMessage(dlg, true)}`;
-          audit({ ...base(), ok: false, err_class: "dialog_open", error: m.slice(0, 300), dialog: dlg.map((d) => d.proc) });
-          return noteArgs(await decorate({ content: [{ type: "text", text: `desktop ${a.action} failed: ${m}` }], isError: true }));
-        }
-        if (opts?.strictRead && READ_ONLY_ACTIONS.test(a.action)) await guard(true);
-        const r = await act(a);
-        if (a._pre?.out && !r.isError) r.content = [...r.content, { type: "text", text: `preflight: ${JSON.stringify(a._pre.out)}` }];
-        if (!r.isError) {
-          const trip = await runawayAfter(a).catch(() => null);
-          if (trip) r.content = [...r.content, { type: "text", text: trip }];
-        }
-        if (a.action !== "stats" && !(a.action === "verb_gate" && !r.isError)) audit({ ...base(), ok: !r.isError });
-        if (dlg.length) r.content = [...r.content, { type: "text", text: `NOTE: ${dialogMessage(dlg, false)}` }];
-        return noteArgs(await decorate(r));
-      } catch (e) {
-        let m = String(e?.message ?? e);
-        const windowsRefused = a.action === "windows" && (e?.code === "PERMISSION_REFUSED" || m.startsWith(WINDOWS_NOT_PERMITTED));
-        if (windowsRefused && !m.startsWith(WINDOWS_NOT_PERMITTED)) m = windowsRefusalText(Array.isArray(e?.missing) ? e.missing : [], policy.host);
-        else if (!dlg.length && /osascript|execution error|timed out|\(-\d+\)/i.test(m)) {
-          const rows = await openDialogs(true);
-          if (rows.length) {
-            dlg = rows;
-            m = `${dialogMessage(rows, false)} (the call failed: ${m.slice(0, 140)})`;
-          }
-        }
-        audit({ ...base(), ok: false, err_class: errClass(m), error: m.slice(0, 300), ...e?.needs ? { needs: e.needs } : {} });
-        return noteArgs(await decorate({ content: [{ type: "text", text: windowsRefused ? m : `desktop ${a.action} failed: ${m}` }], isError: true }));
-      }
     }
   };
 }
@@ -3884,6 +3938,10 @@ var SHAPE = {
   input: z.string().optional().describe("macshortcut run: text passed to the shortcut as its input"),
   output_type: z.string().optional().describe("macshortcut run: output UTI, e.g. public.plain-text"),
   ref: z.string().optional().describe('scan ref like "e12" \u2014 for grab / press / set_value / clicks'),
+  insert: z.boolean().optional().describe("set_value (native core backend only): true = put the text in at the caret and clear nothing (default: the value is replaced)"),
+  run: z.string().optional().describe("native core backend only: capture run id (letters, digits, . _ -; at most 40; no leading dot)"),
+  task_id: z.string().optional().describe("native core backend only: capture task id (letters, digits, . _ : -; at most 64). An id, never a description of the task"),
+  step: z.union([z.number(), z.string()]).optional().describe("native core backend only: capture step number (0 to 1000000); omitted = counts up for each call of a run"),
   filter: z.object({ role: z.string().optional(), hasText: z.string().optional(), interactive: z.boolean().optional() }).optional().describe('scan: role (e.g. "Button", "TextField"), hasText (title/description/value contains), interactive'),
   max: z.number().int().min(10).max(2e3).optional().describe("scan: max elements walked (default 250)"),
   depth: z.number().int().min(1).max(40).optional().describe("scan: max tree depth (default 12)"),
@@ -4043,4 +4101,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-SVVFIZZD.js.map
+//# sourceMappingURL=chunk-5Y67Q65T.js.map

@@ -49,11 +49,16 @@ export function frontReportLines(rep: any, memo: any | null): string[] {
 
 export async function runGuardsCli(argv: string[], deps: GuardsCliDeps = {}): Promise<number | null> {
   const cmd = argv[0];
+  // with NEXUS_DESKTOP_CORE set, a missing core or a mistyped value is one sentence and exit 2 (as the server's start), not a stack trace
+  const make = (home: string): ReturnType<typeof createDesktop> | null => {
+    try { return (deps.create ?? createDesktop)({ mode: desktopMode() ?? 'real', home }); }
+    catch (e) { if (!process.env.NEXUS_DESKTOP_CORE) throw e; process.stderr.write(`${(e as Error).message}\n`); return null; }
+  };
   // rc4: `nexus-desktop doctor --front` — what the keys-and-text rule sees right now (the front window by each source, the windows of the front application, the remembered scan's look and how they compare). Read-only. It is answered here, before
   // the permission doctor of permissions-cli.ts, which keeps `doctor` with no `--front`.
   if (cmd === 'doctor' && argv.includes('--front')) {
     const home = process.env.NEXUS_BROWSER_HOME ?? path.join(os.homedir(), '.nexus-cortex', 'browser');
-    const d = (deps.create ?? createDesktop)({ mode: desktopMode() ?? 'real', home });
+    const d = make(home); if (!d) return 2;
     try {
       const r = await d.handle({ action: 'verb_front_report', screenshot: false });
       if (r.isError) { process.stdout.write(r.content.map((c: any) => c.text).filter(Boolean).join('\n') + '\n'); return 1; }
@@ -70,7 +75,7 @@ export async function runGuardsCli(argv: string[], deps: GuardsCliDeps = {}): Pr
   if (cmd === 'cleanup') {
     if (argv.includes('--help') || argv.includes('-h') || !(argv.includes('--dry-run') || argv.includes('--close'))) { process.stdout.write('nexus-desktop cleanup --dry-run | --close   list / close exactly the windows this server opened (the cleanup ledger), without saving; never any other window' + '\n'); return argv.includes('--help') || argv.includes('-h') ? 0 : 2; }
     const home = process.env.NEXUS_BROWSER_HOME ?? path.join(os.homedir(), '.nexus-cortex', 'browser');
-    const d = (deps.create ?? createDesktop)({ mode: desktopMode() ?? 'real', home });
+    const d = make(home); if (!d) return 2;
     try { const r = await d.handle({ action: 'cleanup', op: argv.includes('--close') ? 'close' : 'list' }); process.stdout.write(r.content.map((c: any) => c.text).filter(Boolean).join('\n') + '\n'); return r.isError ? 1 : 0; }
     finally { await d.close(); }
   }
@@ -79,7 +84,7 @@ export async function runGuardsCli(argv: string[], deps: GuardsCliDeps = {}): Pr
   if (cmd === 'windows') {
     if (argv.includes('--help') || argv.includes('-h')) { process.stdout.write('nexus-desktop windows   print the open windows (app, title, position). Exit 1 and a text starting "windows: not permitted —" when the list may not be read (unattended, Accessibility not granted): run nexus-desktop setup-permissions once at the keyboard. Exit 1 and an error text when it cannot be read; "(no windows — …)" only when every app answered. Needs Accessibility only' + '\n'); return 0; }
     const home = process.env.NEXUS_BROWSER_HOME ?? path.join(os.homedir(), '.nexus-cortex', 'browser');
-    const d = (deps.create ?? createDesktop)({ mode: desktopMode() ?? 'real', home });
+    const d = make(home); if (!d) return 2;
     try { const r = await d.handle({ action: 'windows' }); process.stdout.write(r.content.map((c: any) => c.text).filter(Boolean).join('\n') + '\n'); return r.isError ? 1 : 0; }
     finally { await d.close(); }
   }

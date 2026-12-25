@@ -257,6 +257,75 @@ retried another way. An act whose answer was lost is reported as unknown and nev
 has no pointer read, so the failsafe reads the pointer position with the platform's own read-only call (`xdotool` on Linux). The core has its own allow-lists too (`--act-allow`,
 `--launch-allow`): an application must pass both.
 
+**Text is sent as text.** Use `type` (or `type_via:"paste"`) for text. `key` is for real keys (Return, Tab, arrows, `ctrl+s`, one character such as `y`): two or more printable characters in one
+`key` call are refused with a sentence that names `type`, and nothing is sent. The audit log records a single printable character as `char`.
+
+**One name for an element.** `scan` names each element by the ref the core gave it (`e1`, `e2`, ...); `press`, `grab`, `set_value` and clicks take that ref, and every result uses it. A ref holds until the
+next scan. Roles are written without the `AX` prefix (`Button`, `TextField`, `SecureTextField`). A value the core cut says so: `value cut at 500 of N characters`.
+
+**Replace or insert.** `set_value {ref, text}` empties the element and writes the text. `set_value {ref, text, insert:true}` clears nothing: the text goes in at the caret. The core uses the element's own
+insert action where it has one; where it has none it clicks the element first, which puts the caret where the click lands. `insert` exists on this backend only. `type` also writes at the caret.
+
+**Capture ids.** A core that records its work can be told which run a call belongs to. Every `tree` and `act` request carries these when they are set and well formed; otherwise they are left out:
+
+| Sent as | From | Format |
+|---|---|---|
+| `_run` | argument `run`, else `NEXUS_DESKTOP_CORE_RUN` | letters, digits, `. _ -`, at most 40, no leading dot |
+| `_task_id` | argument `task_id`, else `NEXUS_DESKTOP_CORE_TASK_ID` | letters, digits, `. _ : -`, at most 64 |
+| `_step` | argument `step`, else counted up from 1 for each tool call of a run | a whole number, 0 to 1000000 |
+
+A value of the wrong form is not sent and the result says so in one line. No description of the task is ever sent: there is no argument for one. The audit log records the ids, and `capture: on` when the core's
+`hello` says it records. With `--verbs` one verb can make several tool calls, so its steps are not consecutive.
+
+**What a refusal looks like.** The core's reason code comes first, then one sentence, then the core's own words: `stale: the window or element changed since the scan: scan again — the desktop core refused
+click (stale): ...`. When the core cannot say whether an act happened (a lost answer, an unknown outcome) the sentence is "the outcome is UNKNOWN: read again before repeating, do not retry blindly". A reply that says ok and holds no result is
+`no_result`: the outcome is unknown. Screen capture refusals are passed on as the core words them. A core message that repeats the request has the typed text replaced by `<text>` before it is returned or
+logged, and the audit log keeps the reason code, not the message.
+
+| Code | Sentence |
+|---|---|
+| `stopped` | the core's stop switch is on: stop this task and tell the user, only they can lift it |
+| `bad_token` | the core does not accept the token: do not retry, tell the user a new caller token is needed |
+| `revoked` | the token was revoked: stop and tell the user |
+| `expired` | the token has expired: do not retry, tell the user |
+| `wrong_class` | this is an owner token and a caller token is needed: tell the user |
+| `not_owner` | only the owner of the core may do this |
+| `unknown_verb` | the core does not know this request: the core or this package needs an update |
+| `unsupported` | the core cannot do this: find another way |
+| `scope` | the token has no permission for this kind of call: do not retry, tell the user |
+| `no_platform` | the core cannot reach the desktop: tell the user |
+| `no_act_side` | this core only reads on this system: nothing can be clicked or typed through it |
+| `bad_args` | the request was not accepted as written: correct the arguments, nothing was done |
+| `runaway` | the same call was repeated too often: stop repeating it and scan the window to see what it already did |
+| `no_scan` | scan the window first, then use a ref from that scan |
+| `stale` | the window or element changed since the scan: scan again |
+| `no_target` | there is no target: scan the window you mean and act on a ref from it |
+| `app_scope` | this token may not use that application: do not retry |
+| `window_scope` | this token may not use that window: do not retry |
+| `launch_not_allowed` | that application is not on the core's launch list: do not retry |
+| `act_not_allowed` | that application is not on the act list, so nothing may be done in it: do not retry |
+| `act_never_listed` | this application may not be driven: stop, do not retry (three such refusals in a minute revoke the token) |
+| `secure_field` | that is a password or other secure field and an agent never types there: ask the user to do it |
+| `focus_unknown` | the keyboard focus cannot be read: scan the window and address the field by its ref |
+| `focus_changed` | the focus moved while typing, so part of the text may be in the field: read it before doing anything else |
+| `not_front` | the target's window is not in front: focus it, scan it, then try again |
+| `covered` | a sheet, dialog or other window is on top: scan that window (the windows action lists it), deal with it, then scan this one again |
+| `uncertain` | an earlier call of this kind has an unknown outcome: read again (scan) before repeating, do not retry blindly |
+| `needs_approval` | the owner of the core must approve this call: it was not done |
+| `approval_pending` | the owner has not decided yet: it was not done, wait |
+| `approval_denied` | the owner said no: do not retry |
+| `approval_expired` | the approval expired: it was not done, asking again starts a new one |
+| `approval_used` | the approval was already used (one approval, one call): it was not done |
+| `approval_mismatch` | the call or the screen differs from what was approved: it was not done |
+| `approval_unknown` | there is no such approval: it was not done |
+| `too_many_pending` | too many approvals are waiting for the owner: wait |
+| `log_failed` | the core could not write its log, so nothing was done: tell the user |
+| `platform_error` | the system refused or failed the call: scan again before repeating |
+| `internal` | the core failed internally: scan again before repeating |
+| `bad_request` | the core did not understand the request: the core or this package needs an update |
+| `too_large` | the request is too long: send less text in one call |
+| `busy` | the core has too many connections: try again shortly |
+
 **Connection and files.** Only a unix socket; no TCP, no host name. The socket and the token file must belong to you and be closed to everyone else, or they are refused. The protocol is one JSON
 object per line: `{"v":1,"id":n,"op":"hello"|"roster"|"tree"|"act","token":...,"args":...}`, answered by `ok:true` with a result or `ok:false` with a code and a message. A version other than 1 is
 refused after `hello`, before the token is sent.
@@ -274,7 +343,7 @@ refused after `hello`, before the token is sent.
 - Screen change detection reads whole captures (the core has no cheap hash), so settling costs more than with the built-in backends.
 
 Tests (in the repository, both part of `npm test`): `test/native-core.mjs` runs against a fake core; `test/native-core-live.mjs` runs against the real binary when `NEXUS_CORE_GATE_BIN` points at
-it, and otherwise prints one line that it skipped. Run so far: Linux only, the core's demo desktop and its X11 read side on a virtual display.
+it, and otherwise prints one line that it skipped. Run so far from this repository: Linux only, the core's demo desktop and its X11 read side on a virtual display.
 
 ## Stopping it
 
@@ -780,6 +849,11 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 
 ## Changes
 
+- **0.16.1** — the native core backend (experimental, off by default): capture ids on `tree` and `act` requests (`run`, `task_id`, `step`; never a task description); a cut value says where it was cut;
+  `set_value insert:true`; text is not sent as key presses (`key` refuses two or more printable characters); roles without `AX` and elements named by their ref; every refusal starts with the core's reason code and a
+  sentence; `ok` with no result is reported as unknown; typed text a core repeats is replaced by `<text>` in results and in the audit log. All backends: on Linux (X11) `launch` of a program that is not installed
+  now answers "not installed" (it ended the server); with `NEXUS_DESKTOP_CORE` set and no core, or a mistyped value, the CLI verbs print one sentence and exit 2.
+  Replacing a repeated text works for a long text too (from about 21,000 characters a refusal could print the text and lose its reason code); if the core's words cannot be made safe, only the reason code and its sentence are returned.
 - **0.16.0** — a new backend, experimental and OFF by default: `NEXUS_DESKTOP_CORE=1` reads and drives the desktop through the Nexus desktop core's local socket (see "The native core backend"). No
   fallback to the built-in backends when it is set; with it unset the choice of backend is unchanged. New exports `./native-core` and `./native-core-protocol`. Run on Linux only, against a fake and
   against the real core (demo desktop, X11 read side); never on macOS.
@@ -824,7 +898,7 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 | Variable | Default | What it does |
 |---|---|---|
 | `NEXUS_DESKTOP` | off | `virtual` or `real`, set by `cortex desktop enable` |
-| `NEXUS_DESKTOP_CORE` (+ `_SOCKET`, `_DATA`, `_TOKEN_FILE`, `_TIMEOUT_MS`) | off | experimental: use the Nexus desktop core, see [The native core backend](#the-native-core-backend-experimental-off-by-default) |
+| `NEXUS_DESKTOP_CORE` (+ `_SOCKET`, `_DATA`, `_TOKEN_FILE`, `_TIMEOUT_MS`, `_RUN`, `_TASK_ID`) | off | experimental: use the Nexus desktop core, see [The native core backend](#the-native-core-backend-experimental-off-by-default) |
 | `NEXUS_BROWSER_DESKTOP_APPS` | see above | Comma-separated app names `launch` may open |
 | `NEXUS_BROWSER_DESKTOP_FAILSAFE` | `top` (macOS), `tl` (Linux) | The stop spot, or `off` |
 | `NEXUS_BROWSER_DESKTOP_MAX_WIDTH` | `1280` | Screenshot width the model sees |

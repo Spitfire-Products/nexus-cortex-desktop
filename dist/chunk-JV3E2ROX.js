@@ -1,25 +1,32 @@
 import {
   CORE_DEFAULT_TIMEOUT_MS,
+  CORE_UNKNOWN_OUTCOME,
   CoreRefusal,
   LineSplitter,
   NATIVE_CORE_PROTOCOL_VERSION,
   START_HINT,
+  captureRunOk,
+  captureStepOk,
+  captureTaskOk,
   coreAxEl,
-  coreKey,
+  coreKeys,
   coreSocketForData,
   encodeCoreRequest,
   localWindowId,
+  noResult,
   parseCoreReply,
   pngFromBgrx,
   refusalOf,
+  scrubText,
   toDeskWin,
   toStackWin,
   windowsText
-} from "./chunk-IMYRA4VV.js";
+} from "./chunk-IC4SPJBZ.js";
 
 // src/backends/native-core.ts
 import fs from "node:fs";
 import net from "node:net";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 function nativeCoreLever(env = process.env) {
   const v = (env.NEXUS_DESKTOP_CORE ?? "").trim().toLowerCase();
@@ -86,8 +93,9 @@ var Closed = class extends Error {
   }
 };
 var NativeCoreClient = class {
-  constructor(cfg) {
+  constructor(cfg, env = process.env) {
     this.cfg = cfg;
+    this.env = env;
   }
   sock = null;
   pending = null;
@@ -97,6 +105,44 @@ var NativeCoreClient = class {
   hello = null;
   /** connections opened so far */
   connects = 0;
+  calls = new AsyncLocalStorage();
+  steps = /* @__PURE__ */ new Map();
+  // the last step of each run
+  /** A tool call: every request made inside `fn` carries the same ids and the same step. */
+  withCapture(args, fn) {
+    const call = { args, sent: {}, bad: [] };
+    return this.calls.run(call, () => fn(call));
+  }
+  /** the ids of the tool call that is running, when there is one */
+  current() {
+    return this.calls.getStore();
+  }
+  captureWire() {
+    const call = this.calls.getStore() ?? { args: {}, sent: {}, bad: [] };
+    if (call.wire) return call.wire;
+    const wire = {};
+    const take = (name, given, fromEnv, good) => {
+      const v = given ?? (fromEnv || void 0);
+      if (v === void 0 || v === "") return;
+      if (good(v)) {
+        wire[`_${name}`] = v;
+        call.sent[name] = v;
+      } else call.bad.push(name);
+    };
+    take("run", call.args.run, this.env.NEXUS_DESKTOP_CORE_RUN, captureRunOk);
+    take("task_id", call.args.task_id, this.env.NEXUS_DESKTOP_CORE_TASK_ID, captureTaskOk);
+    const run = call.sent.run;
+    let step = call.args.step;
+    if (step === void 0 && run !== void 0) step = (this.steps.get(run) ?? 0) + 1;
+    if (step !== void 0) {
+      if (captureStepOk(step)) {
+        wire._step = step;
+        call.sent.step = step;
+        if (run !== void 0) this.steps.set(run, step);
+      } else call.bad.push("step");
+    }
+    return call.wire = wire;
+  }
   drop(err) {
     const s = this.sock;
     this.sock = null;
@@ -186,10 +232,19 @@ var NativeCoreClient = class {
     if (!r.ok) {
       const e = r.error;
       this.drop();
-      if (/protocol version/i.test(e.message)) throw new CoreRefusal(`the desktop core refused the handshake: ${e.message}. This package speaks protocol version ${NATIVE_CORE_PROTOCOL_VERSION}: update one of them.`, "version");
+      let words = "";
+      try {
+        words = String(e.message);
+      } catch {
+      }
+      if (/protocol version/i.test(words)) throw new CoreRefusal(`the desktop core refused the handshake: ${words}. This package speaks protocol version ${NATIVE_CORE_PROTOCOL_VERSION}: update one of them.`, "version");
       throw refusalOf("the connection", e);
     }
-    if (r.result?.protocol !== NATIVE_CORE_PROTOCOL_VERSION) {
+    if (!r.result) {
+      this.drop();
+      throw new CoreRefusal("no_result: the core said ok to the handshake and gave no result; nothing else was sent", "no_result");
+    }
+    if (r.result.protocol !== NATIVE_CORE_PROTOCOL_VERSION) {
       this.drop();
       throw versionRefusal(r.result?.protocol);
     }
@@ -197,10 +252,15 @@ var NativeCoreClient = class {
   }
   /** `act` = the request changes the desktop: it is sent once, and a lost answer is reported as unknown, never retried. */
   call(op, args, o) {
+    if (op === "tree") args = { ...args, ...this.captureWire() };
+    else if (op === "act") args = { ...args, args: { ...args.args, ...this.captureWire() } };
+    const typed = args.args?.text;
+    const texts = typeof typed === "string" ? [typed] : [];
     const run = async () => {
       const token = readCoreToken(this.cfg.tokenFile);
       const ms = o.timeoutMs ?? this.cfg.timeoutMs;
       const unknown = o.act ? ` Whether ${o.what} was done is NOT known: read the screen again before repeating.` : "";
+      const lost = (m) => new Error(o.act ? `uncertain: ${CORE_UNKNOWN_OUTCOME} \u2014 ${m}${unknown}` : m);
       try {
         if (!this.sock) await this.connect(ms);
         else if (o.act) {
@@ -228,16 +288,17 @@ var NativeCoreClient = class {
           reply = await this.exchange(op, args, token, ms);
         }
       } catch (e) {
-        if (e instanceof Closed) throw new Error(`the desktop core closed the connection before it answered ${o.what}.${unknown}`);
-        if (e?.name === "Timeout") throw new Error(`${e.message} (${o.what}).${unknown}`);
+        if (e instanceof Closed) throw lost(`the desktop core closed the connection before it answered ${o.what}.`);
+        if (e?.name === "Timeout") throw lost(`${e.message} (${o.what}).`);
         throw e;
       }
       if (!reply.ok) {
-        const e = refusalOf(o.what, reply.error);
-        e.message = e.message.split(token).join("<token>");
-        throw e;
+        const e = refusalOf(o.what, reply.error, (words) => scrubText(words.split(token).join("<token>"), texts));
+        throw new CoreRefusal(e.message, e.code);
       }
-      return reply.result;
+      const r = reply.result;
+      if (!r || typeof r !== "object" || !r.result || typeof r.result !== "object") throw noResult(o.what);
+      return r;
     };
     const p = this.chain.then(run, run);
     this.chain = p.catch(() => void 0);
@@ -252,7 +313,7 @@ function nativeCoreBackend(apps, o = {}) {
   const cfg = resolveNativeCoreConfig(env, o);
   checkCoreSocket(cfg.socketPath);
   readCoreToken(cfg.tokenFile);
-  const client = new NativeCoreClient(cfg);
+  const client = new NativeCoreClient(cfg, env);
   const mac = platform === "darwin";
   const name = `${mac ? "macos" : "x11"} native core`;
   const notAvailable = (what) => new Error(`${what} is not available on this backend (${name}): the desktop core does not offer it. Nothing was sent.`);
@@ -314,9 +375,9 @@ function nativeCoreBackend(apps, o = {}) {
       await act("type", { text }, ms);
     },
     async key(combo) {
-      const all = combo.trim().split(/\s+/).filter(Boolean).map(coreKey);
-      for (const k of all) await act("keypress", { key: k.key, modifiers: k.modifiers });
+      for (const k of coreKeys(combo)) await act("keypress", { key: k.key, modifiers: k.modifiers });
     },
+    // all are checked before the first is sent
     async cursor() {
       if (!o.pointer) throw notAvailable("the pointer position");
       return o.pointer();
@@ -383,8 +444,12 @@ function nativeCoreBackend(apps, o = {}) {
         const r = await act("click", at);
         return { ...s.els[i], ok: true, note: r?.via === "element" ? "element action" : "synthetic click" };
       }
-      await act("type", { ...at, text: String(q.value ?? ""), clear: true }, cfg.timeoutMs + String(q.value ?? "").length * 20);
-      return { ...await read(), ok: true };
+      await act("type", { ...at, text: String(q.value ?? ""), clear: q.act !== "insert" }, cfg.timeoutMs + String(q.value ?? "").length * 20);
+      try {
+        return { ...await read(), ok: true };
+      } catch (e) {
+        return { ...s.els[i], v: "", ok: true, note: `read back failed (${e instanceof CoreRefusal ? e.code : "no answer"})` };
+      }
     };
   }
   return b;
@@ -398,4 +463,4 @@ export {
   NativeCoreClient,
   nativeCoreBackend
 };
-//# sourceMappingURL=chunk-XPWPNKAU.js.map
+//# sourceMappingURL=chunk-JV3E2ROX.js.map

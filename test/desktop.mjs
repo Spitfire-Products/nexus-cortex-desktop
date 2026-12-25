@@ -627,6 +627,11 @@ if (['Xvfb', 'xdotool', 'import'].every(onPath)) {
     const z = Buffer.from(s.content[1].data, 'base64'); ok(z.readUInt32BE(16) === 800, `X11 zoom 2× of a 320px-wide region → 800px (${s.content[0].text.slice(0, 60)})`);
     s = await xd.handle({ action: 'launch', app: 'rm', screenshot: false }); ok(s.isError && /allow-list/.test(s.content[0].text), 'X11 launch refuses a non-allow-listed app');
     s = await xd.handle({ action: 'windows' }); ok(!s.isError, `X11 windows (${s.content[0].text.slice(0, 40)})`);
+    // 0.16.1: an allow-listed program that is not installed is an answer, not the end of the server (an unhandled spawn error killed the process)
+    const xm = createDesktop({ mode: 'virtual', home, display: disp, maxWidth: 1280, apps: ['nexus-no-such-program'] });
+    s = await xm.handle({ action: 'launch', app: 'nexus-no-such-program', screenshot: false }); ok(s.isError && /"nexus-no-such-program" is not installed/.test(s.content[0].text), `X11 launch of a program that is not installed says so (${s.content[0].text})`);
+    await new Promise(r => setTimeout(r, 300));
+    s = await xm.handle({ action: 'cursor_position' }); ok(!s.isError, 'X11 the next call works after it');
   } finally { xvfb.kill(); }
 } else console.log('SKIP X11 drive test (Xvfb/xdotool/import not on PATH)');
 

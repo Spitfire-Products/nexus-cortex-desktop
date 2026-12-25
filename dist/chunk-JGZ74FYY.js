@@ -6,7 +6,7 @@ import {
 } from "./chunk-HGVXLXW5.js";
 import {
   CAPABILITY_TABLE
-} from "./chunk-PCZXY744.js";
+} from "./chunk-XDM37XZD.js";
 import {
   HOTKEYS
 } from "./chunk-OEKL233X.js";
@@ -298,7 +298,7 @@ function fmtRow(r, detail = "standard") {
   const name = r.name ? ` ${JSON.stringify(r.name)}` : " -";
   if (detail === "quick") return `${r.ref} ${r.role}${name}`;
   const base = `${r.ref} ${r.role}${r.sub && detail === "full" ? `/${r.sub}` : ""}${name}${r.app ? ` ${r.app}` : ""} @${r.cx},${r.cy} ${r.w}x${r.h}`;
-  const extra = [r.value !== void 0 ? `value=${JSON.stringify(r.value)}` : "", r.id && detail === "full" ? `id=${r.id}` : "", r.disabled ? "(disabled)" : "", r.focused ? "(focused)" : ""].filter(Boolean).join(" ");
+  const extra = [r.value !== void 0 ? `value=${JSON.stringify(r.value)}` : "", r.value_note ? `(${r.value_note})` : "", r.id && detail === "full" ? `id=${r.id}` : "", r.disabled ? "(disabled)" : "", r.focused ? "(focused)" : ""].filter(Boolean).join(" ");
   return extra ? `${base} ${extra}` : base;
 }
 function pickByText(rows, text) {
@@ -672,7 +672,8 @@ note: ${s.note}` : ""));
       const t = await target("get_content", a);
       if (t?.row) {
         const g = await grabRow("get_content", t.row);
-        return ok(String(g.value ?? g.name ?? "").slice(0, max) || "(no text)");
+        return ok((String(g.value ?? g.name ?? "").slice(0, max) || "(no text)") + (g.value_note ? `
+[${g.value_note}]` : ""));
       }
       const s = await doScan("get_content", { max: 600 });
       if (s.level === "windows") return fail(`get_content: not available on ${osName(bname())} yet \u2014 there is no element tree to read (windows only); grab a window address for its title, or screenshot`);
@@ -682,7 +683,7 @@ note: ${s.note}` : ""));
         const v = (t2 ?? "").trim();
         if (v && !seen.has(v)) {
           seen.add(v);
-          lines.push(v);
+          lines.push(t2 === r.value && r.value_note ? `${v} [${r.value_note}]` : v);
         }
       }
       const txt = lines.join("\n");
@@ -717,8 +718,8 @@ ${txt.length > max ? `${txt.slice(0, max)}
         }
       } else throw new VerbError("grab needs selector / ref (the address from scan) or x and y");
       const g = await grabRow("grab", row);
-      if (detail === "quick") return ok(JSON.stringify({ ref: g.ref, name: g.name, value: g.value }));
-      const o = { ref: g.ref, role: g.role, name: g.name, ...g.value !== void 0 ? { value: g.value } : {}, ...g.app ? { app: g.app } : {}, ...g.enabled === false ? { enabled: false } : {}, ...g.focused ? { focused: true } : {}, at: g.at, size: g.size };
+      if (detail === "quick") return ok(JSON.stringify({ ref: g.ref, name: g.name, value: g.value, ...g.value_note ? { value_note: g.value_note } : {} }));
+      const o = { ref: g.ref, role: g.role, name: g.name, ...g.value !== void 0 ? { value: g.value } : {}, ...g.value_note ? { value_note: g.value_note } : {}, ...g.app ? { app: g.app } : {}, ...g.enabled === false ? { enabled: false } : {}, ...g.focused ? { focused: true } : {}, at: g.at, size: g.size };
       if (detail === "full") Object.assign(o, { description: g.description, help: g.help, children: g.children, id: g.id, sub: g.sub });
       return ok(JSON.stringify(o));
     },
@@ -945,4 +946,4 @@ export {
   verbsEnabled,
   registerVerbTools
 };
-//# sourceMappingURL=chunk-5ZCADZCC.js.map
+//# sourceMappingURL=chunk-JGZ74FYY.js.map

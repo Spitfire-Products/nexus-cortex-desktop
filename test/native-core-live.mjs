@@ -123,7 +123,7 @@ try {
     const t = await b.axScan({ app: 'Vault' });
     assert.equal(t.app, 'Vault');
     const pw = t.els.find(e => e.t === 'Password');
-    assert.deepEqual([pw.v, pw.sr], ['', 'AXSecureTextField']);
+    assert.deepEqual([pw.v, pw.sr], ['', 'SecureTextField']);
     // Vault is not on the act allow-list
     assert.equal((await fails(b.axAct({ app: t.app, window: t.window, path: pw.p, act: 'set', value: 'x' }))).code, 'act_not_allowed');
     const got = await b.axAct({ app: t.app, window: t.window, path: t.els.find(e => e.t === 'Username').p, act: 'get' });
@@ -167,6 +167,33 @@ try {
     const b = nativeCoreBackend([], { env: { NEXUS_DESKTOP_CORE_DATA: long, NEXUS_DESKTOP_CORE_TOKEN_FILE: file }, platform: 'linux' });
     assert.equal((await b.size()).w, 1920);
     await b.close();
+  });
+
+  await check('the capture ids arrive as sent, a refused act has its reason code first, and no sentence or typed text is in anything the core or this package wrote', async () => {
+    const cdata = tmp('capture'), toolHome = tmp('capturehome');
+    const ctoken = makeToken(cdata, 'agent', [...full, '--standing', 'act']);
+    // capture on, for a fixture name only: this demo desktop has no such application, so what is written is the refused acts
+    await serve(cdata, ['--fake', '--act-allow', 'Mail', '--capture-app', 'name:panel']);
+    const b = nativeCoreBackend([], { env: { NEXUS_DESKTOP_CORE_DATA: cdata, NEXUS_DESKTOP_CORE_TOKEN_FILE: ctoken, NEXUS_DESKTOP_CORE_RUN: 'live-run', NEXUS_DESKTOP_CORE_TASK_ID: 'task:live' }, platform: 'linux' });
+    const d = createDesktop({ mode: 'virtual', home: toolHome, sharedStopFile: path.join(toolHome, 'shared-stop'), guestDir: path.join(toolHome, 'guest'), backend: b, failsafe: 'off', maxWidth: 1920 });
+    const text = (r) => r.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+    const first = await d.handle({ action: 'left_click', coordinate: [150, 450], screenshot: false, _task: 'a sentence that must stay here' });
+    seen('refused act through the tool', text(first).split('\n')[0].slice(0, 160));
+    assert.equal(first.isError, true);
+    assert.ok(text(first).startsWith('act_not_allowed: '), text(first));
+    const second = await d.handle({ action: 'type', text: 'words that must stay here', screenshot: false, allow_front_change: true });
+    assert.equal(second.isError, true);
+    assert.match(text(second), /^[a-z_]+: /);
+    await d.close();
+    const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? files(path.join(dir, e.name)) : e.isFile() ? [path.join(dir, e.name)] : []));
+    const captured = files(path.join(cdata, 'gate', 'capture')).filter(f => /-live-run\.jsonl$/.test(f)).flatMap(f => fs.readFileSync(f, 'utf8').trim().split('\n').map(l => JSON.parse(l)));
+    seen('capture rows', captured.map(r => [r.kind, r.run, r.task, r.step]));
+    assert.deepEqual(captured.map(r => [r.kind, r.run, r.task, r.step]), [['refused', 'live-run', 'task:live', 1], ['refused', 'live-run', 'task:live', 2]]);
+    const written = [...files(path.join(cdata, 'gate')), ...files(toolHome)].map(f => fs.readFileSync(f, 'utf8')).join('\n');
+    assert.ok(written.includes('act_not_allowed'));
+    for (const t of ['a sentence that must stay here', 'words that must stay here']) assert.ok(!written.includes(t), t);
+    const audit = fs.readFileSync(path.join(toolHome, 'desktop-actions.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.deepEqual(audit.map(r => [r.run, r.task_id, r.step, r.capture]), [['live-run', 'task:live', 1, 'on'], ['live-run', 'task:live', 2, 'on']]);
   });
 
   // ── the real core on a virtual X display (Linux read side), through the tool ──
@@ -221,6 +248,7 @@ try {
       seen('refused act', text(click).split('\n')[0]);
       assert.equal(click.isError, true);
       assert.match(text(click), /the desktop core refused click \(no_act_side\)/);
+      assert.ok(text(click).startsWith('no_act_side: '), text(click));
       assert.equal((await fails(b.click({ x: 200, y: 100 }, 'left', 1))).code, 'no_act_side');
       assert.equal((await fails(b.focus('XTerm'))).code, 'no_act_side');
       await d.close();

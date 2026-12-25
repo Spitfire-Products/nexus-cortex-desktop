@@ -3,6 +3,7 @@
 // Nothing here reads or writes under the home directory: every path (home, stop files, socket, token) is in a temporary folder and passed explicitly. No desktop is driven.
 // Against the real core binary: test/native-core-live.mjs. Run: node test/native-core.mjs   (after npm run build)
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -10,8 +11,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { createDesktop, CAPABILITIES } from '../dist/desktop.js';
 import { parseWindowRows } from '../dist/guards.js';
+import { createVerbs } from '../dist/verbs.js';
 import { nativeCoreBackend, nativeCoreLever, resolveNativeCoreConfig } from '../dist/native-core.js';
-import { CoreRefusal, LineSplitter, NATIVE_CORE_CAPABILITIES, coreKey, coreSocketForData, encodeCoreRequest, fnv1a64, pngFromBgrx } from '../dist/native-core-protocol.js';
+import { CORE_REASONS, CORE_UNKNOWN_OUTCOME, CORE_WORDS_DROPPED, refusalOf, CoreRefusal, LineSplitter, NATIVE_CORE_CAPABILITIES, coreKey, coreKeys, scrubText, coreSocketForData, encodeCoreRequest, fnv1a64, pngFromBgrx } from '../dist/native-core-protocol.js';
 
 process.env.NEXUS_DESKTOP_STOP_FILE ??= 'home';   // tests never touch the real per-user stop file (~/.nexus-cortex/DESKTOP_STOP): 'home' = the per-home file only
 let fail = 0; const ok = (c, m) => { console.log(`${c ? 'PASS' : 'FAIL'} ${m}`); if (!c) fail++; };
@@ -243,8 +245,8 @@ await check('macOS shape only: element scan and element actions; an element of a
   const t = await b.axScan({ app: 'editor', max: 50 });
   assert.deepEqual(core.ops().map(r => [r.op, r.args]), [['roster', {}], ['tree', { limit: 50, container: 'x11:6291457' }]]);
   assert.equal(t.app, 'Editor');
-  assert.deepEqual(t.els.map(e => [e.r, e.t, e.v, e.x, e.y, e.w, e.h]), [['AXButton', 'Save', '', 120, 110, 80, 24], ['AXTextField', 'Subject', 'hello', 160, 150, 200, 25], ['AXTextField', 'Password', '', 160, 190, 200, 24]]);
-  assert.equal(t.els[2].sr, 'AXSecureTextField');
+  assert.deepEqual(t.els.map(e => [e.ref, e.r, e.t, e.v, e.x, e.y, e.w, e.h]), [['e1', 'Button', 'Save', '', 120, 110, 80, 24], ['e2', 'TextField', 'Subject', 'hello', 160, 150, 200, 25], ['e3', 'TextField', 'Password', '', 160, 190, 200, 24]]);
+  assert.equal(t.els[2].sr, 'SecureTextField');
   const q = { app: t.app, window: t.window };
   assert.equal((await b.axAct({ ...q, path: t.els[0].p, act: 'press' })).note, 'element action');
   assert.equal((await b.axAct({ ...q, path: t.els[1].p, act: 'get' })).v, 'hello');
@@ -475,6 +477,356 @@ await check('tool: windows and screenshot work', async () => {
   assert.ok(s.content.some(c => c.type === 'image'));
   await d.close();
 });
+
+// ── 0.16.1 ──
+/** the tool over the macOS shape of the core backend (elements), with a settable environment for the backend */
+const eltool = (env = {}) => tool(core.backend({ platform: 'darwin', env }));
+const log = (home) => fs.readFileSync(path.join(home, 'desktop-actions.log'), 'utf8');
+const rows = (home) => log(home).trim().split('\n').map(l => JSON.parse(l));
+const step1 = { screenshot: false, expect_front: 'Editor' };
+const ids = (r) => { const a = r.op === 'act' ? r.args.args : r.args; return [a._run, a._task_id, a._step]; };
+const carried = () => core.ops().filter(r => r.op !== 'roster');
+
+await check('capture ids: from the environment on every tree and act request, the step counting up per tool call; never a sentence; the audit line has them and says capture on', async () => {
+  core.twist = (r) => (r.op === 'hello' ? { result: { protocol: 1, capture_on: true } } : undefined);
+  const { d, home } = eltool({ NEXUS_DESKTOP_CORE_RUN: 'run-1.a', NEXUS_DESKTOP_CORE_TASK_ID: 'task:7' });
+  await d.handle({ action: 'scan', _task: 'a sentence about the task' });
+  await d.handle({ action: 'press', ref: 'e1', ...step1 });
+  await d.handle({ action: 'set_value', ref: 'e2', text: 'x1', ...step1 });
+  assert.deepEqual(carried().map(r => [r.args.verb ?? r.op, ...ids(r)]), [
+    ['tree', 'run-1.a', 'task:7', 1], ['click', 'run-1.a', 'task:7', 2], ['type', 'run-1.a', 'task:7', 3], ['grab', 'run-1.a', 'task:7', 3]]);
+  assert.ok(core.ops().filter(r => r.op === 'roster').every(r => !('_run' in r.args)));
+  assert.ok(!JSON.stringify(core.requests).includes('_task"') && !JSON.stringify(core.requests).includes('a sentence about'));
+  assert.deepEqual(rows(home).map(x => [x.action, x.run, x.task_id, x.step, x.capture]), [['scan', 'run-1.a', 'task:7', 1, 'on'], ['press', 'run-1.a', 'task:7', 2, 'on'], ['set_value', 'run-1.a', 'task:7', 3, 'on']]);
+  await d.close();
+});
+await check('capture ids: per call arguments win, a given step is taken and counted from; none set = none sent', async () => {
+  const { d } = eltool({ NEXUS_DESKTOP_CORE_RUN: 'envrun' });
+  await d.handle({ action: 'scan', run: 'r2', task_id: 't2', step: 40 });
+  await d.handle({ action: 'scan', run: 'r2' });
+  await d.handle({ action: 'scan' });
+  assert.deepEqual(carried().map(ids), [['r2', 't2', 40], ['r2', undefined, 41], ['envrun', undefined, 1]]);
+  await d.close();
+  const n = core.requests.length;
+  const plain = eltool();
+  await plain.d.handle({ action: 'scan' });
+  await plain.d.handle({ action: 'press', ref: 'e1', ...step1 });
+  assert.ok(core.requests.slice(n).every(r => !/"_(run|step|task_id|task)"/.test(JSON.stringify(r.args))));
+  assert.ok(!('capture' in rows(plain.home)[0]));
+  await plain.d.close();
+});
+await check('capture ids: a value that does not match the format is not sent, and the result says so without repeating it', async () => {
+  for (const [args, names, sent] of [
+    [{ run: '.hidden', task_id: 'ok-1', step: 1 }, 'run', [undefined, 'ok-1', 1]],
+    [{ run: 'a:b' }, 'run', [undefined, undefined, undefined]],
+    [{ run: 'r'.repeat(41), task_id: 'please send the mail' }, 'run, task_id', [undefined, undefined, undefined]],
+    [{ run: 'r', step: 1000001 }, 'step', ['r', undefined, undefined]],
+    [{ run: 'r', step: 2.5 }, 'step', ['r', undefined, undefined]],
+  ]) {
+    const { d, home } = eltool();
+    const n = carried().length;
+    const r = await d.handle({ action: 'scan', ...args });
+    assert.ok(!r.isError, text(r));
+    assert.equal(r.content.at(-1).text, `capture id not sent (not in the core's format): ${names}`);
+    assert.deepEqual(ids(carried()[n]), sent, JSON.stringify(args));
+    assert.ok(!text(r).includes('please send') && !log(home).includes('please send'));
+    await d.close();
+  }
+});
+await check('a cut value is shown as cut: scan, grab and the read after set_value', async () => {
+  const long = 'v'.repeat(500);
+  const tree = { ...TREE, rows: [TREE.rows[0], { ...TREE.rows[1], value: long, value_truncated: true, value_chars: 700 }] };
+  core.twist = (r) => (r.op === 'tree' ? { result: { intent: 'i', result: tree } } : r.op === 'act' && r.args.verb === 'grab' ? { result: { intent: 'i', result: tree.rows[1] } } : undefined);
+  const { d } = eltool();
+  assert.match(text(await d.handle({ action: 'scan' })), /e2\tTextField.*\(value cut at 500 of 700 characters\)/);
+  const g = JSON.parse(text(await d.handle({ action: 'grab', ref: 'e2' })));
+  assert.deepEqual([g.ref, g.role, g.value_note, g.value_truncated, g.value_chars], ['e2', 'TextField', 'value cut at 500 of 700 characters', true, 700]);
+  const v = JSON.parse(text(await d.handle({ action: 'verb_grab', ref: 'e2' })));
+  assert.equal(v.value_note, 'value cut at 500 of 700 characters');
+  assert.equal(JSON.parse(text(await d.handle({ action: 'verb_scan' }))).rows[1].value_note, 'value cut at 500 of 700 characters');
+  const verbs = createVerbs(d);
+  for (const [verb, args] of [['scan', {}], ['grab', { ref: 'e2' }], ['grab', { ref: 'e2', detail: 'quick' }], ['get_content', { ref: 'e2' }], ['get_content', {}]]) {
+    const out = text(await verbs.call(verb, args));
+    assert.match(out, /value cut at 500 of 700 characters/, `${verb} ${JSON.stringify(args)}: ${out.slice(0, 300)}`);
+  }
+  const set = await d.handle({ action: 'set_value', ref: 'e2', text: 'v'.repeat(700), ...step1 });
+  assert.ok(!set.isError, text(set));
+  assert.match(text(set), /matches as far as it can be read \(value cut at 500 of 700 characters\)/);
+  await d.close();
+});
+await check('insert: set_value insert:true types without clearing; set_value alone still clears; a backend without it sends nothing', async () => {
+  const { d } = eltool();
+  await d.handle({ action: 'scan' });
+  const r = await d.handle({ action: 'set_value', ref: 'e2', text: 'added', insert: true, ...step1 });
+  assert.ok(!r.isError, text(r));
+  assert.match(text(r), /^inserted 5 chars into e2 at the caret, nothing cleared — read back: the value holds the inserted text/);
+  await d.handle({ action: 'set_value', ref: 'e2', text: 'whole', ...step1 });
+  assert.deepEqual(core.ops().filter(x => x.args.verb === 'type').map(x => [x.args.args.text, x.args.args.clear]), [['added', false], ['whole', true]]);
+  core.twist = (x) => (x.args?.verb === 'grab' ? { error: { code: 'stale', message: 'stale: gone' } } : undefined);
+  const lost = await d.handle({ action: 'set_value', ref: 'e2', text: 'more', insert: true, ...step1 });
+  assert.ok(!lost.isError, text(lost));
+  assert.match(text(lost), /read back failed \(stale\): scan and check before doing it again/);
+  await d.close();
+  const other = tool({ name: 'other', size: async () => ({ w: 100, h: 100 }), windows: async () => '', cursor: async () => ({ x: 5, y: 5 }), axScan: async () => ({ app: 'A', window: 'W', els: [{ p: [0], r: 'AXTextField', t: 'f', d: '', v: '', x: 1, y: 1, w: 5, h: 5, e: true }] }), axAct: async () => { throw new Error('must not be called'); } });
+  await other.d.handle({ action: 'scan' });
+  assert.match(text(await other.d.handle({ action: 'set_value', ref: 'e1', text: 'q', insert: true, screenshot: false, allow_front_change: true })), /native core backend only: nothing was sent/);
+  await other.d.close();
+});
+await check('text is sent as text: printable characters given to key are refused, naming type; nothing is sent or written down', async () => {
+  const { d, home } = eltool();
+  for (const t of ['h u n t e r 2', 'hunter2', 'a b', 'shift+a shift+b']) {
+    const r = await d.handle({ action: 'key', text: t, ...step1 });
+    assert.equal(r.isError, true, t);
+    assert.match(text(r), /action:"type"/, t);
+    assert.ok(!text(r).includes('hunter'), text(r));
+  }
+  assert.deepEqual(acts(), []);
+  assert.ok(!log(home).includes('hunter') && !log(home).includes('h u n'));
+  for (const t of ['y', 'ctrl+s', 'Tab y', 'Return']) assert.ok(!(await d.handle({ action: 'key', text: t, ...step1 })).isError, t);
+  assert.deepEqual(core.ops().filter(x => x.args.verb === 'keypress').map(x => x.args.args.key), ['y', 's', 'Tab', 'y', 'Enter']);
+  assert.deepEqual(rows(home).slice(-4).map(x => x.key), ['char', 'ctrl+s', 'char', 'Return']);
+  assert.throws(() => coreKeys('o k'), /2 printable characters/);
+  await d.close();
+});
+await check('one form for an element: scan, press, grab and set_value name it by its ref, roles without AX', async () => {
+  const { d } = eltool();
+  const scan = text(await d.handle({ action: 'scan' }));
+  assert.match(scan, /\ne1\tButton\t"Save".*\ne2\tTextField\t"Subject".*\ne3\tTextField\/SecureTextField\t"Password"/);
+  const press = text(await d.handle({ action: 'press', ref: 'e1', ...step1 }));
+  assert.match(press, /^pressed e1 \(Button "Save"\) via element action/);
+  const grab = text(await d.handle({ action: 'grab', ref: 'e3' }));
+  assert.equal(JSON.parse(grab).ref, 'e3');
+  for (const s of [scan, press, grab, text(await d.handle({ action: 'verb_scan', filter: { interactive: true } }))]) assert.doesNotMatch(s, /AX|\[\d+,\s*\d+\]\s*path|"p":/);
+  assert.equal(JSON.parse(text(await d.handle({ action: 'verb_scan', filter: { interactive: true } }))).rows.length, 3);
+  await d.close();
+});
+const table = [];
+await check('tool: every reason code comes first in the result, then a sentence; the log holds the code and not the message', async () => {
+  const { d, home } = tool();
+  for (const code of CODES) {
+    core.twist = (r) => (r.op === 'act' ? { error: { code, message: 'words of the core', data: { approval: 'a-1' } } } : undefined);
+    const n = core.ops().filter(r => r.op === 'act').length;
+    const r = await d.handle({ action: 'left_click', coordinate: [CODES.indexOf(code) + 20, 300], screenshot: false });
+    assert.equal(r.isError, true, code);
+    assert.ok(CORE_REASONS[code], `no sentence for ${code}`);
+    assert.ok(text(r).startsWith(`${code}: ${CORE_REASONS[code]} — the desktop core refused click (${code}): words of the core`), text(r));
+    assert.equal(core.ops().filter(x => x.op === 'act').length, n + 1, code);
+    const row = rows(home).at(-1);
+    assert.deepEqual([row.error, row.code], [code, code]);
+    table.push(text(r).split('\n')[0]);
+  }
+  assert.ok(!log(home).includes('words of the core'));
+  assert.match(CORE_REASONS.act_never_listed, /stop, do not retry/);
+  assert.match(CORE_REASONS.covered, /sheet, dialog.*scan that window/);
+  await d.close();
+});
+await check('an unknown outcome says: read again, do not retry blindly', async () => {
+  const b = core.backend();
+  for (const error of [{ code: 'platform_error', message: 'lost; the outcome is unknown: read the screen again before repeating', data: { kind: 'uncertain' } }, { code: 'platform_error', message: 'too slow', data: { kind: 'timeout' } }]) {
+    core.twist = (r) => (r.op === 'act' ? { error } : undefined);
+    const e = await fails(b.click({ x: 1, y: 1 }, 'left', 1));
+    assert.ok(e.message.startsWith('platform_error: the outcome is UNKNOWN: read again before repeating, do not retry blindly'), e.message);
+    assert.match(e.message, /could not say whether click was done/);
+    assert.doesNotMatch(e.message, /refused/);
+  }
+  await b.close();
+  const s = core.backend({ timeoutMs: 120 });
+  core.twist = (r) => (r.op === 'act' ? 'silent' : undefined);
+  assert.match((await fails(s.click({ x: 1, y: 1 }, 'left', 1))).message, /^uncertain: the outcome is UNKNOWN: read again before repeating, do not retry blindly/);
+  await s.close();
+});
+await check('ok:true with no result: the outcome is unknown, never a JavaScript error and never called a failure', async () => {
+  const { d } = tool();
+  for (const result of [undefined, null, {}, { intent: 'i' }, { intent: 'i', result: null }]) {
+    core.twist = (r) => (r.op === 'act' ? { raw: () => [JSON.stringify({ v: 1, id: r.id, ok: true, ...(result === undefined ? {} : { result }) }) + '\n'] } : undefined);
+    const r = await d.handle({ action: 'mouse_move', coordinate: [50 + core.ops().length, 60], screenshot: false });
+    assert.equal(r.isError, true);
+    assert.match(text(r), /^no_result: the core said ok and gave no result: the outcome is unknown/, text(r));
+    assert.doesNotMatch(text(r), /failed|Cannot read|undefined|TypeError/);
+  }
+  core.twist = (r) => (r.op === 'roster' ? { result: {} } : undefined);
+  assert.match((await fails(core.backend().size())).message, /^no_result: /);
+  await d.close();
+});
+await check('a core that repeats the request: the typed text is replaced in the result and in the log', async () => {
+  const { d, home } = eltool();
+  await d.handle({ action: 'scan' });
+  const secret = 'Correct "horse"\nbattery staple 4711';
+  const cases = [
+    [secret, (a) => `bad request ${JSON.stringify(a)}`],
+    [secret, (a) => `cannot type ${a.text} here`],
+    [secret, (a) => `request was cut: ${JSON.stringify(a.text).slice(1, 30)}`],
+    ['9431', (a) => `bad value '${a.text}' given`],
+    ['zq', (a) => `value ${a.text} refused`],
+  ];
+  for (const [t, say] of cases) {
+    for (const extra of [{ action: 'set_value', ref: 'e2' }, { action: 'type', allow_front_change: true }]) {
+      core.twist = (r) => (r.op === 'act' && ['type', 'paste'].includes(r.args.verb) ? { error: { code: 'bad_args', message: say(r.args.args), data: { echo: r.args.args.text } } } : undefined);
+      const r = await d.handle({ ...extra, ...step1, text: t });
+      assert.equal(r.isError, true);
+      assert.match(text(r), /^bad_args: /);
+      assert.ok(text(r).includes('<text>'), text(r));
+      for (const piece of [t, 'horse', 'battery staple', '4711', '9431']) assert.ok(!text(r).includes(piece) && !log(home).includes(piece), `${piece} -- ${text(r)}`);
+    }
+  }
+  core.twist = (r) => (r.op === 'act' ? { error: { code: 'scope', message: 'no scope for click' } } : undefined);
+  const own = await d.handle({ action: 'type', ...step1, allow_front_change: true, text: 'scope' });
+  assert.ok(text(own).startsWith(`scope: ${CORE_REASONS.scope} — the desktop core refused type (scope): no <text> for click`), text(own));   // only the core's words are changed
+  assert.equal(scrubText('the window is gone', ['is']), 'the window <text> gone');
+  assert.equal(scrubText('the window is gone', ['o']), 'the window is gone');
+  await d.close();
+});
+await check("screen capture refusals are the core's own words, unchanged", async () => {
+  for (const [code, message] of [['app_scope', 'a capture of the whole screen shows every window; a token limited to applications or windows must name a window'], ['platform_error', 'screen capture is not built on macOS yet']]) {
+    core.twist = (r) => (r.args?.verb === 'screenshot' ? { error: { code, message } } : undefined);
+    const { d } = tool();
+    const r = await d.handle({ action: 'screenshot' });
+    assert.equal(r.isError, true);
+    assert.equal(text(r), `desktop screenshot failed: the desktop core refused screenshot (${code}): ${message}`);
+    await d.close();
+  }
+});
+await check('the CLI with the lever set and no core, or a mistyped value: one sentence, exit 2, no stack trace', () => {
+  const home = folder();
+  const server = new URL('../dist/server.js', import.meta.url).pathname;
+  const env = { PATH: process.env.PATH, HOME: home, NEXUS_BROWSER_HOME: home, NEXUS_DESKTOP_STOP_FILE: 'home', NEXUS_DESKTOP: 'real', DISPLAY: ':7' };
+  for (const [lever, want] of [['1', /^no desktop core is running: there is no socket at /], ['yess', /^NEXUS_DESKTOP_CORE="yess" is not understood/]]) {
+    for (const args of [['windows'], ['cleanup', '--dry-run'], ['cleanup', '--close'], ['doctor', '--front'], []]) {
+      const r = spawnSync(process.execPath, [server, ...args], { env: { ...env, NEXUS_DESKTOP_CORE: lever, NEXUS_DESKTOP_CORE_SOCKET: path.join(home, 'none.sock'), NEXUS_DESKTOP_CORE_TOKEN_FILE: core.tokenFile }, encoding: 'utf8', input: '', timeout: 20_000 });
+      const lines = r.stderr.trim().split('\n');
+      assert.deepEqual([r.status, lines.length, r.stdout], [2, 1, ''], `${lever} ${args}: ${r.status} ${r.stderr.slice(0, 400)}`);
+      assert.match(lines[0], want);
+    }
+  }
+});
+// ── a long request text: no regular expression is built from it, and a scrubber that fails passes nothing on ──
+const PASSWORD_LINE = 'DB_PASSWORD=Fake-Hunter2-Secret!9931';   // invented
+// lines like a settings file: this is content on which a pattern built from the text threw from about 21,000 characters
+const varied = (n) => { let s = `${PASSWORD_LINE}\n`; for (let i = 0; s.length < n; i++) s += `setting_line_${i} = some ordinary value\n`; return s.slice(0, n); };
+const repeated = (n) => 'x'.repeat(n);
+const spellings = (t) => [t, JSON.stringify(t).slice(1, -1), t.toUpperCase(), t.toLowerCase()];
+/** the first 12-character piece of the text (in any of its spellings) that `hay` holds, or null */
+const leak = (hay, t) => {
+  const grams = new Set(); for (const f of spellings(t)) for (let i = 0; i + 12 <= f.length; i++) grams.add(f.slice(i, i + 12));
+  for (let i = 0; i + 12 <= hay.length; i++) if (grams.has(hay.slice(i, i + 12))) return hay.slice(i, i + 12);
+  return null;
+};
+/** a core message that repeats the request: whole, as JSON, in capitals, and a cut piece */
+const echoing = (t) => `could not put "${t}" (json ${JSON.stringify(t)}) capitals ${t.toUpperCase()} cut ${t.slice(40, 90)} into the field`;
+const clean = (r, home, t, where) => { assert.equal(leak(text(r), t), null, `${where}: the result holds the text`); assert.equal(leak(log(home), t), null, `${where}: the log holds the text`); };
+const LONG_CASES = [['secure_field', 'type'], ['uncertain', 'type'], ['act_never_listed', 'type'], ['covered', 'paste'], ['stale', 'run']];
+const longCall = (how, t) => (how === 'run' ? { action: 'run', script: `type ${JSON.stringify(t)}`, expect_front: 'Editor', screenshot: false } : { action: 'type', ...step1, allow_front_change: true, text: t, ...(how === 'paste' ? { type_via: 'paste' } : {}) });
+const refusing = (code) => (r) => (r.op === 'act' && ['type', 'paste'].includes(r.args.verb) ? { error: { code, message: echoing(r.args.args.text) } } : undefined);
+
+await check('a refused type, paste and run script of 30,000 characters: the reason code comes first, and no piece of the text is in the result or the log', async () => {
+  for (const [name, t] of [['varied', varied(30_000)], ['one character', repeated(30_000)]]) {
+    for (const [code, how] of LONG_CASES) {
+      core.twist = refusing(code);
+      const { d, home } = tool();
+      const where = `${name} ${code} ${how}`, n = core.verbs().length;
+      const r = await d.handle(longCall(how, t));
+      assert.equal(r.isError, true, where);
+      assert.ok(core.verbs().slice(n).includes(how === 'paste' ? 'paste' : 'type'), `${where}: the core was not asked`);
+      clean(r, home, t, where);
+      const verb = how === 'paste' ? 'paste' : 'type', said = `${code}: ${CORE_REASONS[code]} — the desktop core refused ${verb} (${code}): `;
+      assert.ok(how === 'run' ? text(r).includes(`step 1: ${said}`) : text(r).startsWith(said), `${where}: ${text(r).slice(0, 300)}`);
+      assert.ok(text(r).includes('<text>') && !text(r).includes(CORE_WORDS_DROPPED), `${where}: the scrubber itself did the work`);
+      assert.ok(rows(home).some(x => x.error === code), `${where}: ${log(home).slice(0, 300)}`);
+      await d.close();
+    }
+  }
+});
+await check('200,000 characters: more than one request holds, so nothing is sent; each call answers within 5 s with no piece of the text', async () => {
+  for (const t of [varied(200_000), repeated(200_000)]) {
+    for (const [code, how] of LONG_CASES) {
+      core.twist = refusing(code);
+      const { d, home } = tool();
+      const t0 = Date.now(), r = await d.handle(longCall(how, t));
+      assert.ok(Date.now() - t0 < 5000, `${how}: ${Date.now() - t0} ms`);
+      assert.equal(r.isError, true);
+      assert.match(text(r), /the desktop core reads at most 65536\. Nothing was sent\./);
+      clean(r, home, t, how);
+      await d.close();
+    }
+  }
+  assert.ok(!core.verbs().some(v => v === 'type' || v === 'paste'));
+});
+await check('200,000 and 100,000 characters in a refusal: the reason code first, no piece of the text, within 5 s', () => {
+  for (const n of [100_000, 100_001, 200_000]) {
+    for (const t of [varied(n), repeated(n)]) {
+      for (const [code] of LONG_CASES) {
+        const t0 = Date.now();
+        const e = refusalOf('type', { code, message: echoing(t) }, (words) => scrubText(words, [t]));
+        assert.ok(Date.now() - t0 < 5000, `${n} ${code}: ${Date.now() - t0} ms`);
+        assert.ok(e.message.startsWith(`${code}: ${CORE_REASONS[code]} — the desktop core refused type (${code}): `), e.message.slice(0, 300));
+        assert.equal(leak(e.message, t), null, `${n} ${code}`);
+        assert.ok(e.message.includes('<text>'));
+        if (n > 100_000) assert.ok(e.message.endsWith(': <text>'), 'above the cap the words of the core are replaced whole');
+      }
+    }
+  }
+});
+await check('characters whose case changes the length (U+0130, sharp s, ligatures), echoed in another case: replaced', async () => {
+  let t = ''; for (let i = 0; t.length < 300; i++) t += `İs${i} groß ﬁle ǰ ΐ ŉ ΟΔΟΣ Ünï K;`;
+  t = t.slice(0, 300);
+  assert.ok(t.toLowerCase().length !== t.length && t.toUpperCase().length !== t.length);
+  const swapped = t.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  for (const echo of [t, t.toUpperCase(), t.toLowerCase(), swapped]) assert.equal(scrubText(`no ${echo} here`, [t]), 'no <text> here', echo.slice(0, 40));
+  const { d, home } = tool();
+  for (const up of [true, false]) {
+    core.twist = (r) => (r.op === 'act' && r.args.verb === 'type' ? { error: { code: 'bad_args', message: `value ${up ? r.args.args.text.toUpperCase() : r.args.args.text.toLowerCase()} refused` } } : undefined);
+    const r = await d.handle(longCall('type', up ? t : `${t}.`));
+    assert.ok(text(r).startsWith(`bad_args: ${CORE_REASONS.bad_args}`) && text(r).includes('value <text> refused'), text(r).slice(0, 300));
+    clean(r, home, t, up ? 'capitals' : 'small');
+  }
+  // the text is text, never a pattern; a very short one is replaced only where no letter or digit touches it (surrogate pairs included)
+  assert.equal(scrubText('got abc and A.C+(d)[e]$ here', ['a.c+(d)[e]$']), 'got abc and <text> here');
+  assert.equal(scrubText('𝐀is is𝐀 9is is_ (IS) is', ['is']), '𝐀is is𝐀 9is is_ (<text>) <text>');
+  await d.close();
+});
+await check('a scrub step that throws: the reason code, its sentence and the dropped-words note; nothing of the core\'s words or of the failure', () => {
+  const t = `${PASSWORD_LINE} and more words of the request`;
+  const boom = () => { throw new SyntaxError(`Invalid regular expression: /${t}/giu: Stack overflow`); };
+  for (const code of CODES) {
+    const e = refusalOf('type', { code, message: `echo ${t}`, data: { echo: t } }, boom);
+    assert.ok(e instanceof CoreRefusal);
+    assert.equal(e.code, code);
+    assert.equal(e.message, `${code}: ${CORE_REASONS[code]} — the desktop core refused type (${code}) ${CORE_WORDS_DROPPED}`);
+    assert.equal(e.data, undefined);
+    assert.equal(e.cause, undefined);
+  }
+  const u = refusalOf('click', { code: 'platform_error', message: t, data: { kind: 'uncertain' } }, boom);
+  assert.equal(u.message, `platform_error: ${CORE_UNKNOWN_OUTCOME} — the desktop core could not say whether click was done (platform_error) ${CORE_WORDS_DROPPED}`);
+  const s = refusalOf('screenshot', { code: 'scope', message: t }, boom);
+  assert.ok(s.message.startsWith(`scope: ${CORE_REASONS.scope} — `) && !leak(s.message, t), s.message);
+});
+await check('a reply the client cannot put into words (through the tool and at the handshake): the code and the note, no text', async () => {
+  const t = `${PASSWORD_LINE} and more words of the request`;
+  const unreadable = { toString: 1, valueOf: 1 };   // as JSON may carry it: String() of this throws
+  for (const error of [(a) => ({ code: 'secure_field', message: `echo ${a.text}`, data: { kind: unreadable } }), () => ({ code: 'secure_field', message: unreadable })]) {
+    core.twist = (r) => (r.op === 'act' && r.args.verb === 'type' ? { error: error(r.args.args) } : undefined);
+    const { d, home } = tool();
+    const r = await d.handle(longCall('type', t));
+    assert.equal(text(r).split('\n')[0], `secure_field: ${CORE_REASONS.secure_field} — the desktop core refused type (secure_field) ${CORE_WORDS_DROPPED}`);
+    clean(r, home, t, 'unreadable');
+    assert.equal(rows(home).at(-1).error, 'secure_field');
+    await d.close();
+  }
+  core.twist = (r) => (r.op === 'hello' ? { error: { code: 'bad_token', message: unreadable } } : undefined);
+  const e = await fails(core.backend().size());
+  assert.equal(e.message, `bad_token: ${CORE_REASONS.bad_token} — the desktop core refused the connection (bad_token) ${CORE_WORDS_DROPPED}`);
+});
+await check('an error of the JavaScript engine that quotes the text: the audit log keeps its kind only', async () => {
+  const t = `${PASSWORD_LINE} and more words of the request`;
+  const b = core.backend();
+  b.type = async (words) => { throw new SyntaxError(`Invalid regular expression: /${words}/giu: Stack overflow`); };
+  const { d, home } = tool(b);
+  for (const how of ['type', 'run']) assert.equal((await d.handle(longCall(how, t))).isError, true, how);
+  assert.equal(leak(log(home), t), null, log(home));
+  assert.ok(rows(home).filter(x => x.error === 'internal error (SyntaxError)').length >= 2, log(home));
+  await d.close();
+});
+if (process.env.NCT_TABLE) console.log(table.join('\n'));
 
 // ── the dark control: with NEXUS_DESKTOP_CORE unset the chooser is what it was ──
 const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');

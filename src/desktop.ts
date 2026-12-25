@@ -25,13 +25,14 @@ import { compileProgram, runProgram, humanLabel, type Frame, type ProgramIO, typ
 import { AxWindowsError, JXA_WINDOWS_SYSTEM_EVENTS, describeWindowProblems, listFromSystemEvents, listWindowsAx, readAxListing, windowListProblems, type AxRead } from './axwindows.js';
 import { fromRequest } from './act.js';
 import { windowsBackend } from './backends/windows.js';
-import { nativeCoreBackend, nativeCoreLever } from './backends/native-core.js';
+import { nativeCoreBackend, nativeCoreLever, type CaptureCall, type NativeCoreClient } from './backends/native-core.js';
+import { CORE_REASONS, CoreRefusal, coreKeys, isPrintableKey } from './backends/native-core-protocol.js';
 import { RunawayGuard, createsWindow, parseWindowRows, newWindows, readLedger, writeLedger, appendLedger, openLedgerRows, defaultSharedStop, stopFileActive, registerServer, type WinRowInfo } from './guards.js';
 import type { Region4 } from './desktop-script.js';
 import { closest, hotkeyFor, hotkeyCatalog, comboToKeyEquivalent, keyEquivalentTitle, parseKeyEquivalents, parseLine, substitute, MACRO_NAME, type HotkeyPlatform, validateScript, formatValidateReport, parseMenuList } from './desktop-script.js';
 
 type Mode = 'virtual' | 'real';
-const VERSION = '0.16.0';
+const VERSION = '0.16.1';
 /** The version of the code in THIS process (0.12.2: exported for the `--version` flag and tests). */
 export const DESKTOP_VERSION = VERSION;
 /** 0.12.2: the version in the package.json on disk next to the running code, re-read at every call (null = unreadable). A long-lived MCP server keeps
@@ -228,7 +229,12 @@ export function x11Backend(display: string, apps: string[]): DesktopBackend {
     async cursor() { const o = String(await xdo('getmouselocation', '--shell')); return { x: Number(/X=(\d+)/.exec(o)?.[1]), y: Number(/Y=(\d+)/.exec(o)?.[1]) }; },
     async launch(app) {
       if (!apps.includes(app)) throw new Error(`"${app}" is not in the launch allow-list (${apps.join(', ')}); set NEXUS_BROWSER_DESKTOP_APPS to change it`);
-      const c = spawn(app, [], { env, detached: true, stdio: 'ignore' }); c.unref();
+      // a program that is not there is reported by an 'error' EVENT: without a listener it ends the whole server
+      await new Promise<void>((done, refuse) => {
+        const c = spawn(app, [], { env, detached: true, stdio: 'ignore' });
+        c.on('error', (e: any) => refuse(new Error(e?.code === 'ENOENT' ? `"${app}" is not installed on this computer (no program of that name was found): nothing was started` : `"${app}" could not be started (${e?.code ?? 'error'}): nothing was started`)));
+        c.once('spawn', () => { c.unref(); done(); });
+      });
     },
     async windows() {
       const ids = String(await xdo('search', '--onlyvisible', '--name', '.').catch(() => Buffer.from(''))).trim().split('\n').filter(Boolean);
@@ -776,6 +782,22 @@ export function createDesktop(o: DesktopOptions) {
     : winReal ? windowsBackend(apps)
     : x11Backend(x11Display(), apps));
   const gated = (rawBackend as { gated?: boolean }).gated === true;
+  const coreClient = gated ? (rawBackend as { client?: NativeCoreClient }).client : undefined;
+  /** native core: what the audit log keeps of a failure is the reason code, never the message */
+  const auditError = (m: string, e?: unknown) => {
+    const c = gated ? (/^([a-z][a-z0-9_]*): /.exec(m)?.[1] ?? /the desktop core (?:refused|could not say)[^(]*\(([a-z0-9_]+)\)/.exec(m)?.[1]) : undefined;
+    if (c && (c in CORE_REASONS || c === 'no_result')) return c;
+    // an error of the JavaScript engine can quote the data it failed on (a RegExp's source, a piece of JSON): with the core, only its kind is written down
+    const engine = gated && [SyntaxError, RangeError, TypeError, ReferenceError, URIError, EvalError].some(k => e instanceof k);
+    return engine ? `internal error (${(e as Error).constructor.name})` : m.slice(0, 300);
+  };
+  /** native core: the ids of this call, as sent, and whether the core records what it does */
+  const coreFields = (cap?: CaptureCall) => (coreClient ? { ...(cap?.sent ?? {}), ...(coreClient.hello?.capture_on === true ? { capture: 'on' } : {}) } : {});
+  /** native core: the `key` text goes to the log only when it names a real key (a printable character is text) */
+  const loggedKey = (t: unknown) => {
+    if (!gated) return t as string;
+    try { const k = coreKeys(String(t ?? '')); return k.some(isPrintableKey) ? 'char' : String(t); } catch { return undefined; }
+  };
   policy = createPermissionPolicy({ active: macReal || !!o.permissionProbe, unattended, home: o.home, probe: o.permissionProbe ?? (macReal ? macProbe() : undefined), host: o.hostApp ?? detectHostApp() });   // refusals are audited by handle() (err_class permission_refused + needs)
   const backend: DesktopBackend = policy.wrap(rawBackend);
   const maxW = o.maxWidth ?? Number(process.env.NEXUS_BROWSER_DESKTOP_MAX_WIDTH ?? 1280);
@@ -1100,9 +1122,13 @@ export function createDesktop(o: DesktopOptions) {
   const restore = <T,>(file: string): T | null => { try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return v && Array.isArray(v.els) ? v as T : null; } catch { return null; } };
   const ensureScan = () => { if (!lastScan) lastScan = restore<AxTree & { at: number }>(axScanFile); return lastScan; };
   const AX_ONLY = 'scan/grab/press/set_value read the macOS Accessibility tree — not available here (X11: AT-SPI not wired yet). Inside a Parallels Windows guest the guest\'s controls are invisible to macOS: use screenshot/zoom + keyboard/macros there.';
+  /** the one name of an element: the ref its backend gave (native core), else its place in the scan */
+  const refOf = (el: AxEl, i: number) => el.ref ?? `e${i + 1}`;
+  const interactive = (el: AxEl) => AX_INTERACTIVE.has(el.r.startsWith('AX') ? el.r : `AX${el.r}`);
+  const cutNote = (el: AxEl) => (el.vc ? `value cut at ${[...el.v].length} of ${el.vc} characters` : '');
   const refEl = (ref: string) => {
     if (!ensureScan()) throw new Error('no scan yet — run {action:"scan"} first (refs come from the most recent scan)');
-    const m = /^e(\d+)$/.exec(String(ref ?? '')); const el = m ? lastScan!.els[Number(m[1]) - 1] : undefined;
+    const m = /^e(\d+)$/.exec(String(ref ?? '')); const el = m ? lastScan!.els.find((x, i) => refOf(x, i) === `e${Number(m[1])}`) : undefined;
     if (!el) throw new Error(`unknown ref "${ref}" (last scan has e1–e${lastScan!.els.length})`);
     return el;
   };
@@ -1114,7 +1140,7 @@ export function createDesktop(o: DesktopOptions) {
   };
   const elLine = (el: AxEl, i: number, g: { f: number }) => {
     const [cx, cy] = centerPx(el, g); const label = el.t || el.d;
-    return `e${i + 1}\t${el.r.replace(/^AX/, '')}${el.sr ? `/${el.sr.replace(/^AX/, '')}` : ''}\t${label ? JSON.stringify(label.slice(0, 80)) : '-'}\t@[${cx},${cy}] ${Math.round(el.w / g.f)}×${Math.round(el.h / g.f)}${el.v && el.v !== label ? `\tvalue=${JSON.stringify(el.v.slice(0, 60))}` : ''}${el.e ? '' : '\t(disabled)'}${el.f ? '\t(focused)' : ''}`;
+    return `${refOf(el, i)}\t${el.r.replace(/^AX/, '')}${el.sr ? `/${el.sr.replace(/^AX/, '')}` : ''}\t${label ? JSON.stringify(label.slice(0, 80)) : '-'}\t@[${cx},${cy}] ${Math.round(el.w / g.f)}×${Math.round(el.h / g.f)}${el.v && el.v !== label ? `\tvalue=${JSON.stringify(el.v.slice(0, 60))}` : ''}${el.vc ? `\t(${cutNote(el)})` : ''}${el.e ? '' : '\t(disabled)'}${el.f ? '\t(focused)' : ''}`;
   };
 
   // ── 0.15: the READ side of the NexusSense verb surface (src/verbs.ts). Internal actions (verb_*): they are not in SHAPE, so the MCP `desktop` tool cannot be asked for them; verbs.ts calls
@@ -1177,8 +1203,8 @@ export function createDesktop(o: DesktopOptions) {
   }
   const verbRow = (el: AxEl, i: number, g: { f: number; w?: number; h?: number }) => {
     const [cx, cy] = centerPx(el, g); const sec = secure(el);
-    return { ref: `e${i + 1}`, role: el.r.replace(/^AX/, ''), ...(el.sr ? { sub: el.sr.replace(/^AX/, '') } : {}), name: (el.t || el.d || '').slice(0, 80), ...(el.v && el.v !== (el.t || el.d) ? { value: sec ? '(hidden: secure field)' : el.v.slice(0, 80) } : {}),
-      cx, cy, w: Math.round(el.w / g.f), h: Math.round(el.h / g.f), ...(el.e ? {} : { disabled: true }), ...(el.f ? { focused: true } : {}), interactive: AX_INTERACTIVE.has(el.r) };
+    return { ref: refOf(el, i), ...(el.vc ? { value_note: cutNote(el) } : {}), role: el.r.replace(/^AX/, ''), ...(el.sr ? { sub: el.sr.replace(/^AX/, '') } : {}), name: (el.t || el.d || '').slice(0, 80), ...(el.v && el.v !== (el.t || el.d) ? { value: sec ? '(hidden: secure field)' : el.v.slice(0, 80) } : {}),
+      cx, cy, w: Math.round(el.w / g.f), h: Math.round(el.h / g.f), ...(el.e ? {} : { disabled: true }), ...(el.f ? { focused: true } : {}), interactive: interactive(el) };
   };
 
   // ── 0.5: IN-GUEST perception — guest/nexus-guest-uia.ps1 runs inside a Windows VM and answers through a SHARED FOLDER ──
@@ -1858,7 +1884,7 @@ export function createDesktop(o: DesktopOptions) {
     const cand = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().replace(/ax/g, '').includes(role) : true) && (el.w > 0 || el.h > 0 || !role));
     const text = (el: AxEl) => [el.t, el.d].map(x => (x ?? '').toLowerCase());
     const hit = cand.find(({ el }) => text(el).includes(want)) ?? cand.find(({ el }) => text(el).some(x => x && x.includes(want)));
-    return hit ? { ref: `e${hit.i + 1}`, el: hit.el } : null;
+    return hit ? { ref: refOf(hit.el, hit.i), el: hit.el } : null;
   }
   async function resolveRef(a: any): Promise<string> {
     const hit = await findElement({ role: a.role, label: String(a.label) });
@@ -1868,6 +1894,7 @@ export function createDesktop(o: DesktopOptions) {
   async function act(a: any): Promise<{ content: any[]; isError?: boolean }> {
     const t0 = Date.now();
     if (gated && /^(osa|macshortcut|guest_[a-z_]+)$/.test(a.action)) throw new Error(`${a.action} is not available with the native core backend: it would reach the computer around the core's gate. Nothing was run.`);
+    if (gated && a.action === 'key' && typeof a.text === 'string' && a.text) coreKeys(a.text);   // text given to `key` is refused before any guard or message can carry it
     if (a.action === 'lease') return leaseOp(a);
     if (a.action === 'ack_runaway') { const r = runaway.ack(a.reason); return { content: [{ type: 'text', text: r.message }], ...(r.ok ? {} : { isError: true }) }; }
     if (a.action === 'cleanup') return cleanupOp(a);
@@ -1938,7 +1965,7 @@ export function createDesktop(o: DesktopOptions) {
       } else settled = await settleWait(600);
       let first: { s: Shot; front: string | null };
       // 0.16 (native core only): the core may refuse the screen read (a token without the capture scope) AFTER it has done the action: say "done, no screenshot", never that the action failed
-      try { first = await shotWithFront(); } catch (e: any) { if (!gated) throw e; return { content: [text(`${msg}${settled} — done, but no screenshot: ${String(e?.message ?? e).slice(0, 300)}`)] }; }
+      try { first = await shotWithFront(); } catch (e: any) { if (!gated) throw e; return { content: [text(`${msg}${settled} — done, but no screenshot: ${String(e?.message ?? e).slice(0, 500)}`)] }; }
       let { s, front } = first;
       // 0.14 VERIFY after the capture: the screenshot itself takes ~250 ms, so the region can still repaint after the settle returned (the fixed 600 ms wait had the same tail). One cheap hash of
       // the SAME region AFTER the capture; a state not seen while settling (a blinking caret flips between two) means the frame is stale: settle once more and recapture, ONCE.
@@ -2001,7 +2028,7 @@ export function createDesktop(o: DesktopOptions) {
         lastScan = { ...tree, at: Date.now() }; persist(axScanFile, lastScan);
         const f = a.filter ?? {}; const q = typeof f.hasText === 'string' ? f.hasText.toLowerCase() : null;
         const rows = tree.els.map((el, i) => ({ el, i })).filter(({ el }) =>
-          (f.interactive ? AX_INTERACTIVE.has(el.r) : true) && (f.role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().includes(String(f.role).toLowerCase().replace(/^ax/, '')) : true)
+          (f.interactive ? interactive(el) : true) && (f.role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().includes(String(f.role).toLowerCase().replace(/^ax/, '')) : true)
           && (q ? `${el.t}\n${el.d}\n${el.v}`.toLowerCase().includes(q) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0));
         const shown = rows.slice(0, a.limit ?? 120);
         return { content: [text(`accessibility scan — ${tree.app} / ${JSON.stringify(tree.window)} — ${tree.els.length} elements in ${took} ms${tree.timed_out ? ` — PARTIAL: stopped at the ${Math.round((a.budget_ms ?? 90000) / 1000)} s budget (scope it: window + depth 3-5 + a filter; or budget_ms)` : ''}${tree.diag ? ` — biggest batched node: ${tree.diag.children} children in ${tree.diag.ms} ms (${Object.entries(tree.diag.attr_ms).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}${tree.events ? ` (${tree.events} Apple Events, ${tree.abatched ?? 0} attribute-batched nodes, ${tree.batch === false ? 'properties batch refused → per-element below 4 children, containers only' : `${tree.batched ?? 0} properties-batched`})` : ''}${tree.truncated ? ' (TRUNCATED at max — for big windows scope it up front: window:"…", depth:4–6, and filter {interactive:true} or {hasText:…}; raise max only if needed)' : ''}; ${rows.length} match${rows.length > shown.length ? `, first ${shown.length} shown` : ''}. Coordinates are screenshot px; act with press {ref} / set_value {ref, text} / grab {ref}.\n` +
@@ -2019,7 +2046,7 @@ export function createDesktop(o: DesktopOptions) {
         } else throw new Error('grab needs ref (from scan) or coordinate');
         const live = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: 'get' });
         const i = lastScan!.els.indexOf(el);
-        return { content: [text(JSON.stringify({ ref: `e${i + 1}`, role: live.r, subrole: live.sr || undefined, title: live.t, description: live.d || undefined, value: live.v, help: live.help || undefined,
+        return { content: [text(JSON.stringify({ ref: refOf(el, i), role: live.r, subrole: live.sr || undefined, title: live.t, description: live.d || undefined, value: live.v, ...(live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {}), help: live.help || undefined,
           enabled: live.e, focused: live.f, children: live.n, center_px: centerPx(live, g), size_px: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }, null, 1))] };
       }
       case 'verb_gate': return { content: [text('ok')] };
@@ -2043,7 +2070,7 @@ export function createDesktop(o: DesktopOptions) {
           const ts = Date.now(); const tree = await backend.axScan({ app: a.app, window: a.window, max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
           lastScan = { ...tree, at: Date.now() }; persist(axScanFile, lastScan);
           const rows = tree.els.map((el, i) => ({ el, i })).filter(({ el }) =>
-            (f.interactive ? AX_INTERACTIVE.has(el.r) : true) && (role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().includes(role) : true)
+            (f.interactive ? interactive(el) : true) && (role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().includes(role) : true)
             && (q ? `${el.t}\n${el.d}\n${secure(el) ? '' : el.v}`.toLowerCase().includes(q) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0)).map(({ el, i }) => verbRow(el, i, g));
           let winHits: VWin[] = [];
           if (a.windows_too && q && backend.state) winHits = (await verbWindows(g).catch(() => ({ rows: [] as VWin[] }))).rows.filter(x => `${x.title}\n${x.app}`.toLowerCase().includes(q));
@@ -2074,7 +2101,7 @@ export function createDesktop(o: DesktopOptions) {
         const live = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: 'get' });
         const [cx, cy] = centerPx(live, g); const sec = secure(live);
         return { content: [text(JSON.stringify({ ref: a.ref, role: live.r.replace(/^AX/, ''), ...(live.sr ? { sub: live.sr.replace(/^AX/, '') } : {}), name: live.t || live.d || '', ...(live.d && live.t && live.d !== live.t ? { description: live.d } : {}),
-          value: sec ? '(hidden: secure field)' : live.v, ...(live.help ? { help: live.help } : {}), enabled: live.e, focused: !!live.f, children: live.n, at: [cx, cy], size: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }))] };
+          value: sec ? '(hidden: secure field)' : live.v, ...(live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {}), ...(live.help ? { help: live.help } : {}), enabled: live.e, focused: !!live.f, children: live.n, at: [cx, cy], size: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }))] };
       }
       case 'hotkey': if (a.list || !a.name) return { content: [text(`native shortcuts (${platformOf(a)}) — {action:"hotkey", name}:\n${hotkeyCatalog(platformOf(a))}`)] }; break;
       case 'menu': if (a.list || !a.path) {
@@ -2173,16 +2200,24 @@ export function createDesktop(o: DesktopOptions) {
         const el = refEl(a.ref);
         const r = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: 'press' });
         if (!r.ok) { const [cx, cy] = centerPx(el, g); const p = toScreen([cx, cy], g); await backend.click(p, 'left', 1); await verifyAt(p, 'press'); return after(`pressed ${a.ref} by clicking its center (${r.note})`); }
-        return after(`pressed ${a.ref} (${el.r.replace(/^AX/, '')} ${JSON.stringify(el.t || el.d)}) via AXPress`);
+        return after(`pressed ${a.ref} (${el.r.replace(/^AX/, '')} ${JSON.stringify(el.t || el.d)}) via ${gated ? r.note : 'AXPress'}`);
       }
       case 'set_value': {
         if (!backend.axAct) throw new Error(AX_ONLY);
         if (typeof a.text !== 'string') throw new Error('set_value needs text');
         if (!a.ref && a.label) a = { ...a, ref: (await resolveRef(a)) };
         const el = refEl(a.ref);
-        const r = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: 'set', value: a.text });
-        const okv = r.v === a.text;
-        return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) — read back: matches` : `set ${a.ref}: read back DIFFERS (${r.v.length} chars) — the field may reformat or refuse direct set; use fill_field instead`)], ...(okv ? {} : { isError: true }) };
+        const insert = a.insert === true;
+        if (insert && !gated) throw new Error('set_value insert:true (text at the caret, nothing cleared) is on the native core backend only: nothing was sent. Without it, set_value replaces the value and type writes at the caret.');
+        const r = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: insert ? 'insert' : 'set', value: a.text });
+        // native core: the act was done and only the read afterwards was refused: never report that as a failed act (it would be repeated)
+        if (gated && r.note?.startsWith('read back failed')) return { content: [text(`${insert ? 'inserted' : 'set'} ${a.text.length} chars ${insert ? 'into' : 'on'} ${a.ref} — ${r.note}: scan and check before doing it again`)] };
+        if (insert) {
+          const back = r.v.includes(a.text) ? 'read back: the value holds the inserted text' : r.vc ? `read back: ${cutNote(r)}, so the inserted text cannot be checked there` : `read back: the inserted text is NOT in the value (${r.v.length} chars): scan and check before inserting again`;
+          return { content: [text(`inserted ${a.text.length} chars into ${a.ref} at the caret, nothing cleared — ${back}`)] };
+        }
+        const okv = r.vc ? r.vc === [...a.text].length && a.text.startsWith(r.v) : r.v === a.text;   // a cut value: its beginning and its length
+        return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) — read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ''}` : `set ${a.ref}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) — the field may reformat or refuse direct set; use fill_field instead`)], ...(okv ? {} : { isError: true }) };
       }
       case 'hotkey': { const combo = hotkeyFor(a.name, platformOf(a)); await backend.key(combo); return after(`hotkey ${a.name} = ${combo}`); }
       case 'menu': {
@@ -2231,10 +2266,10 @@ export function createDesktop(o: DesktopOptions) {
               if (r.isError) throw new Error(r.content?.[0]?.text ?? 'failed');
               const frames: Frame[] = []; let t: string | undefined;
               for (const c of r.content ?? []) { if (c.type === 'image') { const png = Buffer.from(c.data, 'base64'); frames.push({ png, ...pngWH(png) }); } else if (t === undefined && /^(scan|grab)$/.test(action)) t = c.text; }
-              audit({ action, via: 'script', ms: Date.now() - t1, ok: true, chars: typeof args.text === 'string' && (action === 'type' || action === 'fill_field') ? (args.text as string).length : undefined });
+              audit({ action, via: 'script', ms: Date.now() - t1, ok: true, ...coreFields(coreClient?.current()), chars: typeof args.text === 'string' && (action === 'type' || action === 'fill_field') ? (args.text as string).length : undefined });
               return { ...(t !== undefined ? { text: t } : {}), frames };
             } catch (e: any) {
-              const m = String(e?.message ?? e); audit({ action, via: 'script', ms: Date.now() - t1, ok: false, err_class: errClass(m), error: m.slice(0, 300) }); throw e;
+              const m = String(e?.message ?? e); audit({ action, via: 'script', ms: Date.now() - t1, ok: false, ...coreFields(coreClient?.current()), err_class: errClass(m), error: auditError(m, e) }); throw e;
             }
           },
           async front() {
@@ -2323,61 +2358,74 @@ export function createDesktop(o: DesktopOptions) {
     throw new Error(`unknown action "${a.action}"`);
   }
 
+  async function handleCall(a0: any, opts?: { strictRead?: boolean; verb?: string }, cap?: CaptureCall): Promise<{ content: any[]; isError?: boolean }> {
+    const t0 = Date.now();
+    // 0.13: unknown arguments are aliased or REPORTED (the schema used to strip them: field #89 `title`, #90 `pressEnter` — the action ran without them and said nothing)
+    const argNotes: string[] = []; const a = normalizeArgs(a0, argNotes);
+    // every action is audited uniformly (0.2.6): ms + ok + err_class feed the `stats` action; typed text by LENGTH only
+    if (a._bind) a._pre = {};   // 0.15: filled by preflightGate (the audit row and the result read it)
+    const bound = () => (a._bind ? { state_id: a._bind.state_id, ...(a._bind.state_id_given ? { state_id_given: a._bind.state_id_given } : {}), ref: a._bind.ref, ...(typeof a._bind.acts === 'number' ? { acts: a._bind.acts } : {}), preflight: summarizePreflight(a._pre), ...(a._pre?.out ? { preflight_checks: a._pre.out } : {}) } : {});
+    const base = () => ({ action: a.action, ms: Date.now() - t0, coordinate: a.coordinate, key: a.action === 'key' ? loggedKey(a.text) : undefined, ...coreFields(cap), ...bound(),
+      chars: (a.action === 'type' || a.action === 'fill_field' || a.action === 'set_value' || a.action === 'guest_set_value') && typeof a.text === 'string' ? a.text.length : a.action === 'verb_refuse' && Number.isFinite(a.chars) ? a.chars : undefined, via: (a.action === 'type' || a.action === 'fill_field') ? (a.type_via ?? (a.char_delay_ms ? `keys+${a.char_delay_ms}ms` : 'keys')) : undefined, app: a.app, window: a.window, shot: a.screenshot ?? undefined, ...(opts?.verb ? { verb: opts.verb } : {}) });
+    // 0.6: stale-ref check BEFORE the action; after it, one fresh poll (when watching) so the action's own effects are reported, then the
+    // trailer with every event the agent has not seen (during this action / since its last call)
+    // attribution: a poll right BEFORE a mutating action files earlier changes under "since your last call", not under this action
+    // (skipped when one finished < 300 ms ago; NEXUS_BROWSER_DESKTOP_WATCH_PREPOLL=0 turns it off to save one state read per action)
+    if (W.on && !READ_ONLY_ACTIONS.test(a.action) && !a.list && Date.now() - W.lastPollAt > 300 && process.env.NEXUS_BROWSER_DESKTOP_WATCH_PREPOLL !== '0')
+      await pollSerial().catch(() => { /* reported in watch status */ });
+    const seqAtStart = evSeq;
+    const stale = /^(grab|press|set_value)$/.test(a.action) && a.ref ? staleNote('ax') : /^guest_(grab|press|set_value)$/.test(a.action) ? staleNote('guest') : null;
+    const decorate = async (r: { content: any[]; isError?: boolean }) => {
+      if (W.on && !READ_ONLY_ACTIONS.test(a.action) && !a.list) await pollSerial().catch(() => { /* reported in watch status */ });
+      const extra = [stale, a.action === 'context' || a.action === 'watch' ? null : eventTrailer(seqAtStart)].filter(Boolean);
+      if (extra.length) r.content = [...r.content, { type: 'text', text: extra.join('\n') }];
+      return r;
+    };
+    const noteArgs = <T extends { content: any[] }>(r: T): T => { if (argNotes.length) r.content = [...r.content, { type: 'text', text: `arguments: ${argNotes.join('; ')}` }]; return r; };
+    let dlg: SysDialog[] = [];
+    try {
+      // 0.13 watchdog: look BEFORE acting (display-free actions skip it)
+      if (!/^(stats|lease|macro|bus|info|verb_gate|verb_refuse|guest_.*)$/.test(a.action) && !(a.action === 'app' && a.op !== 'run') && !a.list) dlg = await openDialogs();   // `app run` presses keys / runs a macro: not exempt
+      if (dlg.length && !READ_ONLY_ACTIONS.test(a.action)) {
+        const m = `${a.action} not performed: ${dialogMessage(dlg, true)}`;
+        audit({ ...base(), ok: false, err_class: 'dialog_open', error: m.slice(0, 300), dialog: dlg.map(d => d.proc) });
+        return noteArgs(await decorate({ content: [{ type: 'text', text: `desktop ${a.action} failed: ${m}` }], isError: true }));
+      }
+      if (opts?.strictRead && READ_ONLY_ACTIONS.test(a.action)) await guard(true);
+      const r = await act(a);
+      if (a._pre?.out && !r.isError) r.content = [...r.content, { type: 'text', text: `preflight: ${JSON.stringify(a._pre.out)}` }];
+      if (!r.isError) { const trip = await runawayAfter(a).catch(() => null); if (trip) r.content = [...r.content, { type: 'text', text: trip }]; }
+      if (a.action !== 'stats' && !(a.action === 'verb_gate' && !r.isError)) audit({ ...base(), ok: !r.isError });   // a passed gate is not an action: only a refusal is recorded
+      if (dlg.length) r.content = [...r.content, { type: 'text', text: `NOTE: ${dialogMessage(dlg, false)}` }];
+      return noteArgs(await decorate(r));
+    } catch (e: any) {
+      let m = String(e?.message ?? e);
+      // 0.14.0: a refused window listing (policy, or the backend's own gate) answers with WINDOWS_NOT_PERMITTED as the FIRST words of the result (isError too): "cannot list" is never mistaken for "no windows"
+      const windowsRefused = a.action === 'windows' && (e?.code === 'PERMISSION_REFUSED' || m.startsWith(WINDOWS_NOT_PERMITTED));
+      if (windowsRefused && !m.startsWith(WINDOWS_NOT_PERMITTED)) m = windowsRefusalText(Array.isArray(e?.missing) ? e.missing : [], policy.host);
+      // an osascript call that fails while a permission dialog is up reads "exit 1" / "timed out": say what is on screen instead
+      else if (!dlg.length && /osascript|execution error|timed out|\(-\d+\)/i.test(m)) { const rows = await openDialogs(true); if (rows.length) { dlg = rows; m = `${dialogMessage(rows, false)} (the call failed: ${m.slice(0, 140)})`; } }
+      const code = gated && e instanceof CoreRefusal ? e.code : undefined;
+      audit({ ...base(), ok: false, err_class: errClass(m), error: auditError(m, e), ...(code ? { code } : {}), ...(e?.needs ? { needs: e.needs } : {}) });
+      // native core: the reason code is the FIRST thing in the result (and "the core said ok and gave no result" is not called a failure)
+      const bare = windowsRefused || (gated && (code && m.startsWith(`${code}: `) || m.startsWith('uncertain: ')));
+      return noteArgs(await decorate({ content: [{ type: 'text', text: bare ? m : `desktop ${a.action} failed: ${m}` }], isError: true }));
+    }
+  }
+
   if (/^(1|true|on)$/i.test(process.env.NEXUS_BROWSER_DESKTOP_WATCH ?? '')) void startWatch({}).catch(() => { /* reported by watch status */ });
   return {
     backend, stopFile, sharedStopFile: sharedStop, runaway, logFile, act, stopWatch,
     async close() { stopWatch(); try { await backend.close?.(); } catch { /* best effort */ } },
     /** opts.strictRead (0.15, the NexusSense verbs): a READ-ONLY action is refused while the agent is stopped, exactly like a mutating one; opts.verb is recorded in the audit row. Default: unchanged. */
-    async handle(a0: any, opts?: { strictRead?: boolean; verb?: string }) {
-      const t0 = Date.now();
-      // 0.13: unknown arguments are aliased or REPORTED (the schema used to strip them: field #89 `title`, #90 `pressEnter` — the action ran without them and said nothing)
-      const argNotes: string[] = []; const a = normalizeArgs(a0, argNotes);
-      // every action is audited uniformly (0.2.6): ms + ok + err_class feed the `stats` action; typed text by LENGTH only
-      if (a._bind) a._pre = {};   // 0.15: filled by preflightGate (the audit row and the result read it)
-      const bound = () => (a._bind ? { state_id: a._bind.state_id, ...(a._bind.state_id_given ? { state_id_given: a._bind.state_id_given } : {}), ref: a._bind.ref, ...(typeof a._bind.acts === 'number' ? { acts: a._bind.acts } : {}), preflight: summarizePreflight(a._pre), ...(a._pre?.out ? { preflight_checks: a._pre.out } : {}) } : {});
-      const base = () => ({ action: a.action, ms: Date.now() - t0, coordinate: a.coordinate, key: a.action === 'key' ? a.text : undefined, ...bound(),
-        chars: (a.action === 'type' || a.action === 'fill_field' || a.action === 'set_value' || a.action === 'guest_set_value') && typeof a.text === 'string' ? a.text.length : a.action === 'verb_refuse' && Number.isFinite(a.chars) ? a.chars : undefined, via: (a.action === 'type' || a.action === 'fill_field') ? (a.type_via ?? (a.char_delay_ms ? `keys+${a.char_delay_ms}ms` : 'keys')) : undefined, app: a.app, window: a.window, shot: a.screenshot ?? undefined, ...(opts?.verb ? { verb: opts.verb } : {}) });
-      // 0.6: stale-ref check BEFORE the action; after it, one fresh poll (when watching) so the action's own effects are reported, then the
-      // trailer with every event the agent has not seen (during this action / since its last call)
-      // attribution: a poll right BEFORE a mutating action files earlier changes under "since your last call", not under this action
-      // (skipped when one finished < 300 ms ago; NEXUS_BROWSER_DESKTOP_WATCH_PREPOLL=0 turns it off to save one state read per action)
-      if (W.on && !READ_ONLY_ACTIONS.test(a.action) && !a.list && Date.now() - W.lastPollAt > 300 && process.env.NEXUS_BROWSER_DESKTOP_WATCH_PREPOLL !== '0')
-        await pollSerial().catch(() => { /* reported in watch status */ });
-      const seqAtStart = evSeq;
-      const stale = /^(grab|press|set_value)$/.test(a.action) && a.ref ? staleNote('ax') : /^guest_(grab|press|set_value)$/.test(a.action) ? staleNote('guest') : null;
-      const decorate = async (r: { content: any[]; isError?: boolean }) => {
-        if (W.on && !READ_ONLY_ACTIONS.test(a.action) && !a.list) await pollSerial().catch(() => { /* reported in watch status */ });
-        const extra = [stale, a.action === 'context' || a.action === 'watch' ? null : eventTrailer(seqAtStart)].filter(Boolean);
-        if (extra.length) r.content = [...r.content, { type: 'text', text: extra.join('\n') }];
+    async handle(a0: any, opts?: { strictRead?: boolean; verb?: string }): Promise<{ content: any[]; isError?: boolean }> {
+      if (!coreClient) return handleCall(a0, opts);
+      // native core: one tool call = one set of capture ids and one step, on every request it makes
+      return coreClient.withCapture({ run: a0?.run, task_id: a0?.task_id, step: a0?.step }, async (call) => {
+        const r = await handleCall(a0, opts, call);
+        if (call.bad.length) r.content = [...r.content, { type: 'text', text: `capture id not sent (not in the core's format): ${call.bad.join(', ')}` }];
         return r;
-      };
-      const noteArgs = <T extends { content: any[] }>(r: T): T => { if (argNotes.length) r.content = [...r.content, { type: 'text', text: `arguments: ${argNotes.join('; ')}` }]; return r; };
-      let dlg: SysDialog[] = [];
-      try {
-        // 0.13 watchdog: look BEFORE acting (display-free actions skip it)
-        if (!/^(stats|lease|macro|bus|info|verb_gate|verb_refuse|guest_.*)$/.test(a.action) && !(a.action === 'app' && a.op !== 'run') && !a.list) dlg = await openDialogs();   // `app run` presses keys / runs a macro: not exempt
-        if (dlg.length && !READ_ONLY_ACTIONS.test(a.action)) {
-          const m = `${a.action} not performed: ${dialogMessage(dlg, true)}`;
-          audit({ ...base(), ok: false, err_class: 'dialog_open', error: m.slice(0, 300), dialog: dlg.map(d => d.proc) });
-          return noteArgs(await decorate({ content: [{ type: 'text', text: `desktop ${a.action} failed: ${m}` }], isError: true }));
-        }
-        if (opts?.strictRead && READ_ONLY_ACTIONS.test(a.action)) await guard(true);
-        const r = await act(a);
-        if (a._pre?.out && !r.isError) r.content = [...r.content, { type: 'text', text: `preflight: ${JSON.stringify(a._pre.out)}` }];
-        if (!r.isError) { const trip = await runawayAfter(a).catch(() => null); if (trip) r.content = [...r.content, { type: 'text', text: trip }]; }
-        if (a.action !== 'stats' && !(a.action === 'verb_gate' && !r.isError)) audit({ ...base(), ok: !r.isError });   // a passed gate is not an action: only a refusal is recorded
-        if (dlg.length) r.content = [...r.content, { type: 'text', text: `NOTE: ${dialogMessage(dlg, false)}` }];
-        return noteArgs(await decorate(r));
-      } catch (e: any) {
-        let m = String(e?.message ?? e);
-        // 0.14.0: a refused window listing (policy, or the backend's own gate) answers with WINDOWS_NOT_PERMITTED as the FIRST words of the result (isError too): "cannot list" is never mistaken for "no windows"
-        const windowsRefused = a.action === 'windows' && (e?.code === 'PERMISSION_REFUSED' || m.startsWith(WINDOWS_NOT_PERMITTED));
-        if (windowsRefused && !m.startsWith(WINDOWS_NOT_PERMITTED)) m = windowsRefusalText(Array.isArray(e?.missing) ? e.missing : [], policy.host);
-        // an osascript call that fails while a permission dialog is up reads "exit 1" / "timed out": say what is on screen instead
-        else if (!dlg.length && /osascript|execution error|timed out|\(-\d+\)/i.test(m)) { const rows = await openDialogs(true); if (rows.length) { dlg = rows; m = `${dialogMessage(rows, false)} (the call failed: ${m.slice(0, 140)})`; } }
-        audit({ ...base(), ok: false, err_class: errClass(m), error: m.slice(0, 300), ...(e?.needs ? { needs: e.needs } : {}) });
-        return noteArgs(await decorate({ content: [{ type: 'text', text: windowsRefused ? m : `desktop ${a.action} failed: ${m}` }], isError: true }));
-      }
+      });
     },
   };
 }
@@ -2431,6 +2479,10 @@ const SHAPE = {
     input: z.string().optional().describe('macshortcut run: text passed to the shortcut as its input'),
     output_type: z.string().optional().describe('macshortcut run: output UTI, e.g. public.plain-text'),
     ref: z.string().optional().describe('scan ref like "e12" — for grab / press / set_value / clicks'),
+    insert: z.boolean().optional().describe('set_value (native core backend only): true = put the text in at the caret and clear nothing (default: the value is replaced)'),
+    run: z.string().optional().describe('native core backend only: capture run id (letters, digits, . _ -; at most 40; no leading dot)'),
+    task_id: z.string().optional().describe('native core backend only: capture task id (letters, digits, . _ : -; at most 64). An id, never a description of the task'),
+    step: z.union([z.number(), z.string()]).optional().describe('native core backend only: capture step number (0 to 1000000); omitted = counts up for each call of a run'),
     filter: z.object({ role: z.string().optional(), hasText: z.string().optional(), interactive: z.boolean().optional() }).optional().describe('scan: role (e.g. "Button", "TextField"), hasText (title/description/value contains), interactive'),
     max: z.number().int().min(10).max(2000).optional().describe('scan: max elements walked (default 250)'),
     depth: z.number().int().min(1).max(40).optional().describe('scan: max tree depth (default 12)'),

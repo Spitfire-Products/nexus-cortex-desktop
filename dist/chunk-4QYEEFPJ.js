@@ -1,10 +1,10 @@
 import {
   lookOfMemo
-} from "./chunk-5ZCADZCC.js";
+} from "./chunk-JGZ74FYY.js";
 import {
   createDesktop,
   desktopMode
-} from "./chunk-SVVFIZZD.js";
+} from "./chunk-5Y67Q65T.js";
 import {
   defaultSharedStop,
   runPanic
@@ -57,9 +57,20 @@ function frontReportLines(rep, memo) {
 }
 async function runGuardsCli(argv, deps = {}) {
   const cmd = argv[0];
+  const make = (home) => {
+    try {
+      return (deps.create ?? createDesktop)({ mode: desktopMode() ?? "real", home });
+    } catch (e) {
+      if (!process.env.NEXUS_DESKTOP_CORE) throw e;
+      process.stderr.write(`${e.message}
+`);
+      return null;
+    }
+  };
   if (cmd === "doctor" && argv.includes("--front")) {
     const home = process.env.NEXUS_BROWSER_HOME ?? path.join(os.homedir(), ".nexus-cortex", "browser");
-    const d = (deps.create ?? createDesktop)({ mode: desktopMode() ?? "real", home });
+    const d = make(home);
+    if (!d) return 2;
     try {
       const r = await d.handle({ action: "verb_front_report", screenshot: false });
       if (r.isError) {
@@ -93,7 +104,8 @@ async function runGuardsCli(argv, deps = {}) {
       return argv.includes("--help") || argv.includes("-h") ? 0 : 2;
     }
     const home = process.env.NEXUS_BROWSER_HOME ?? path.join(os.homedir(), ".nexus-cortex", "browser");
-    const d = (deps.create ?? createDesktop)({ mode: desktopMode() ?? "real", home });
+    const d = make(home);
+    if (!d) return 2;
     try {
       const r = await d.handle({ action: "cleanup", op: argv.includes("--close") ? "close" : "list" });
       process.stdout.write(r.content.map((c) => c.text).filter(Boolean).join("\n") + "\n");
@@ -108,7 +120,8 @@ async function runGuardsCli(argv, deps = {}) {
       return 0;
     }
     const home = process.env.NEXUS_BROWSER_HOME ?? path.join(os.homedir(), ".nexus-cortex", "browser");
-    const d = (deps.create ?? createDesktop)({ mode: desktopMode() ?? "real", home });
+    const d = make(home);
+    if (!d) return 2;
     try {
       const r = await d.handle({ action: "windows" });
       process.stdout.write(r.content.map((c) => c.text).filter(Boolean).join("\n") + "\n");
@@ -124,4 +137,4 @@ export {
   frontReportLines,
   runGuardsCli
 };
-//# sourceMappingURL=chunk-QPDA7QZN.js.map
+//# sourceMappingURL=chunk-4QYEEFPJ.js.map

@@ -155,7 +155,7 @@ export const wheelNotches = (px: unknown) => Math.max(1, Math.min(30, Math.round
 const osName = (b: string) => (/^macos/i.test(b) ? 'macOS' : /^x11/i.test(b) ? 'Linux X11' : /^windows/i.test(b) ? 'Windows' : b);
 const isMac = (b: string) => /^macos/i.test(b);
 
-export type Row = { ref: string; role: string; sub?: string; name: string; value?: string; app?: string; id?: string; cx: number; cy: number; w: number; h: number; disabled?: boolean; focused?: boolean; interactive?: boolean; /** 0.15: the window that owns this row (window-level scans) */ win?: OwnerWin };
+export type Row = { ref: string; role: string; sub?: string; name: string; value?: string; value_note?: string; app?: string; id?: string; cx: number; cy: number; w: number; h: number; disabled?: boolean; focused?: boolean; interactive?: boolean; /** 0.15: the window that owns this row (window-level scans) */ win?: OwnerWin };
 type ScanMemo = { level: 'elements' | 'windows'; app: string; window: string; rows: Row[]; at: number;
   /** 0.15: `s<counter>-<8 hex>`; the counter continues across processes (it is kept in the memo file) */ state_id?: string; seq?: number; /** mutating verbs since this scan: audit only, never a reason to refuse */ acts?: number;
   /** 0.15: the window that owns the rows of an element scan; null + ownerNote = it could not be identified */ owner?: OwnerWin | null; ownerNote?: string;
@@ -203,7 +203,7 @@ export function fmtRow(r: Row, detail: 'quick' | 'standard' | 'full' = 'standard
   const name = r.name ? ` ${JSON.stringify(r.name)}` : ' -';
   if (detail === 'quick') return `${r.ref} ${r.role}${name}`;
   const base = `${r.ref} ${r.role}${r.sub && detail === 'full' ? `/${r.sub}` : ''}${name}${r.app ? ` ${r.app}` : ''} @${r.cx},${r.cy} ${r.w}x${r.h}`;
-  const extra = [r.value !== undefined ? `value=${JSON.stringify(r.value)}` : '', r.id && detail === 'full' ? `id=${r.id}` : '', r.disabled ? '(disabled)' : '', r.focused ? '(focused)' : ''].filter(Boolean).join(' ');
+  const extra = [r.value !== undefined ? `value=${JSON.stringify(r.value)}` : '', r.value_note ? `(${r.value_note})` : '', r.id && detail === 'full' ? `id=${r.id}` : '', r.disabled ? '(disabled)' : '', r.focused ? '(focused)' : ''].filter(Boolean).join(' ');
   return extra ? `${base} ${extra}` : base;
 }
 /** Best row for a text: exact (case-insensitive) name first, then the shortest name that contains it; interactive rows win ties. */
@@ -488,12 +488,12 @@ export function createVerbs(host: VerbHost, opts: VerbsOptions = {}) {
       const t = await target('get_content', a);
       if (t?.row) {
         const g = await grabRow('get_content', t.row);
-        return ok(String(g.value ?? g.name ?? '').slice(0, max) || '(no text)');
+        return ok((String(g.value ?? g.name ?? '').slice(0, max) || '(no text)') + (g.value_note ? `\n[${g.value_note}]` : ''));
       }
       const s = await doScan('get_content', { max: 600 });
       if (s.level === 'windows') return fail(`get_content: not available on ${osName(bname())} yet — there is no element tree to read (windows only); grab a window address for its title, or screenshot`);
       const seen = new Set<string>(); const lines: string[] = [];
-      for (const r of s.rows) for (const t2 of [r.name, r.value]) { const v = (t2 ?? '').trim(); if (v && !seen.has(v)) { seen.add(v); lines.push(v); } }
+      for (const r of s.rows) for (const t2 of [r.name, r.value]) { const v = (t2 ?? '').trim(); if (v && !seen.has(v)) { seen.add(v); lines.push(t2 === r.value && r.value_note ? `${v} [${r.value_note}]` : v); } }
       const txt = lines.join('\n'); return ok(`${s.app} — ${s.window}\n${txt.length > max ? `${txt.slice(0, max)}\n[cut at ${max} characters]` : txt || '(no text)'}`);
     },
     async wait_for(a) {
@@ -513,8 +513,8 @@ export function createVerbs(host: VerbHost, opts: VerbsOptions = {}) {
         }
       } else throw new VerbError('grab needs selector / ref (the address from scan) or x and y');
       const g = await grabRow('grab', row!);
-      if (detail === 'quick') return ok(JSON.stringify({ ref: g.ref, name: g.name, value: g.value }));
-      const o: Record<string, unknown> = { ref: g.ref, role: g.role, name: g.name, ...(g.value !== undefined ? { value: g.value } : {}), ...(g.app ? { app: g.app } : {}), ...(g.enabled === false ? { enabled: false } : {}), ...(g.focused ? { focused: true } : {}), at: g.at, size: g.size };
+      if (detail === 'quick') return ok(JSON.stringify({ ref: g.ref, name: g.name, value: g.value, ...(g.value_note ? { value_note: g.value_note } : {}) }));
+      const o: Record<string, unknown> = { ref: g.ref, role: g.role, name: g.name, ...(g.value !== undefined ? { value: g.value } : {}), ...(g.value_note ? { value_note: g.value_note } : {}), ...(g.app ? { app: g.app } : {}), ...(g.enabled === false ? { enabled: false } : {}), ...(g.focused ? { focused: true } : {}), at: g.at, size: g.size };
       if (detail === 'full') Object.assign(o, { description: g.description, help: g.help, children: g.children, id: g.id, sub: g.sub });
       return ok(JSON.stringify(o));
     },
