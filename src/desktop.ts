@@ -33,7 +33,7 @@ import { own } from './own.js';
 import { closest, hotkeyFor, hotkeyCatalog, comboToKeyEquivalent, keyEquivalentTitle, parseKeyEquivalents, parseLine, substitute, MACRO_NAME, type HotkeyPlatform, validateScript, formatValidateReport, parseMenuList } from './desktop-script.js';
 
 type Mode = 'virtual' | 'real';
-const VERSION = '0.16.6';
+const VERSION = '0.16.7';
 /** The version of the code in THIS process (0.12.2: exported for the `--version` flag and tests). */
 export const DESKTOP_VERSION = VERSION;
 /** 0.12.2: the version in the package.json on disk next to the running code, re-read at every call (null = unreadable). A long-lived MCP server keeps
@@ -2465,15 +2465,14 @@ export function createDesktop(o: DesktopOptions) {
         let fromHeld = !!core && firstIsRef(runnable.steps) === true;
         const start = async (n: number) => { if (!fromHeld) return; fromHeld = false; if (ensureScan()) take(await scanned(), n); };
         /** before anything goes to the front: the script's window is made the front one, confirmed, and said when it had to be brought */
-        const toSheet: boolean[] = [];   // for the line that is running: where each of its holds found the keys would go (true = the window's own sheet)
         let noFrame = false;   // the window list did not answer a line's question about a sheet: no failure picture is asked of the core after that
         const holder = (n: number, keyLine: boolean) => {
           const keys: SheetAsk | undefined = keyLine ? {} : undefined;   // one for the whole line: the list is asked at most once
           return async (point?: Pt, partial?: boolean) => {
             const h = await core!.holdWindow(target!, { point, partial, keys }).catch(e => { if (e instanceof CoreRefusal && e.data?.unanswered) noFrame = true; throw e; });
-            target = h.w; toSheet.push(!!h.sheet);
+            target = h.w;
             if (h.brought) note(n, `brought ${called(h.w)} to the front first`);
-            if (h.brought || h.focused) audit({ action: 'focus_window', via: 'script', ms: 0, ok: true, ...coreFields(coreClient?.current()) });
+            if (h.brought) audit({ action: 'focus_window', via: 'script', ms: 0, ok: true, ...coreFields(coreClient?.current()) });
           };
         };
         const io: ProgramIO = {
@@ -2522,9 +2521,7 @@ export function createDesktop(o: DesktopOptions) {
               }
               // rc2: typing steps keep the front-window guard inside a script (expect_front is checked at every one; before the script's own first focusing step the cold / warm rule applies)
               const stepArgs = { screenshot: false, ...(fixedMode ? { settle_ms: 150 } : {}), _in_script: true, _focus_set: focusSet, ...(a.expect_front ? { expect_front: a.expect_front } : {}), ...(!fillZoom ? { _no_zoom: true } : {}) };
-              toSheet.length = 0;
-              const sheetNote = (sent: boolean) => { if (toSheet.includes(true)) note(step.n, `${!sent ? 'the keys of this line were for' : toSheet.every(Boolean) ? 'sent to' : 'part of this line was sent to'} the sheet of ${called(target as unknown as ScriptWindow)}`); };
-              const send = () => act({ ...stepArgs, ...args, ...extra }).then(r => { sheetNote(true); return r; }, (e) => { sheetNote(false); throw e; });
+              const send = () => act({ ...stepArgs, ...args, ...extra });
               if (core && kind === 'element') elementLines++;
               const retry = !!core && kind === 'element' && elementLines === 1 && !!target;   // the script's first element line, and only it
               let r: ActResult;

@@ -8,7 +8,7 @@ import {
   readCoreToken,
   resolveNativeCoreConfig,
   unreadableAnswer
-} from "./chunk-TPKVEEDG.js";
+} from "./chunk-BFBWRNU6.js";
 import {
   CORE_DEFAULT_TIMEOUT_MS,
   CORE_MAX_REPLY,

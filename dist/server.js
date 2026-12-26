@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 import {
   runGuardsCli
-} from "./chunk-NXG22QKN.js";
+} from "./chunk-GHQRNWZS.js";
 import {
   createDesktopMCP,
   runPermissionsCli
-} from "./chunk-X6RXNBEJ.js";
+} from "./chunk-GVIGR6J7.js";
 import "./chunk-TB4EKKMB.js";
 import {
   DESKTOP_VERSION
-} from "./chunk-O3LON7GO.js";
+} from "./chunk-NP7OQRA6.js";
 import "./chunk-EKAEAZ3H.js";
 import "./chunk-B5QQ3GKT.js";
-import "./chunk-TPKVEEDG.js";
+import "./chunk-BFBWRNU6.js";
 import "./chunk-CWADG6CW.js";
 import "./chunk-45N44FP4.js";
 import "./chunk-MUISJ7NA.js";

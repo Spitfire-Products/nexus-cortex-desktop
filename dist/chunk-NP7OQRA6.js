@@ -5,7 +5,7 @@ import {
   CORE_STALE_REF,
   nativeCoreBackend,
   nativeCoreLever
-} from "./chunk-TPKVEEDG.js";
+} from "./chunk-BFBWRNU6.js";
 import {
   CORE_REASONS,
   CORE_UNKNOWN_OUTCOME,
@@ -234,7 +234,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.16.6";
+var VERSION = "0.16.7";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -3808,7 +3808,6 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
           fromHeld = false;
           if (ensureScan()) take(await scanned(), n);
         };
-        const toSheet = [];
         let noFrame = false;
         const holder = (n, keyLine) => {
           const keys = keyLine ? {} : void 0;
@@ -3818,9 +3817,8 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
               throw e;
             });
             target = h.w;
-            toSheet.push(!!h.sheet);
             if (h.brought) note(n, `brought ${called(h.w)} to the front first`);
-            if (h.brought || h.focused) audit({ action: "focus_window", via: "script", ms: 0, ok: true, ...coreFields(coreClient?.current()) });
+            if (h.brought) audit({ action: "focus_window", via: "script", ms: 0, ok: true, ...coreFields(coreClient?.current()) });
           };
         };
         const io = {
@@ -3869,17 +3867,7 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
                 }
               }
               const stepArgs = { screenshot: false, ...fixedMode ? { settle_ms: 150 } : {}, _in_script: true, _focus_set: focusSet, ...a.expect_front ? { expect_front: a.expect_front } : {}, ...!fillZoom ? { _no_zoom: true } : {} };
-              toSheet.length = 0;
-              const sheetNote = (sent) => {
-                if (toSheet.includes(true)) note(step.n, `${!sent ? "the keys of this line were for" : toSheet.every(Boolean) ? "sent to" : "part of this line was sent to"} the sheet of ${called(target)}`);
-              };
-              const send = () => act({ ...stepArgs, ...args, ...extra }).then((r2) => {
-                sheetNote(true);
-                return r2;
-              }, (e) => {
-                sheetNote(false);
-                throw e;
-              });
+              const send = () => act({ ...stepArgs, ...args, ...extra });
               if (core && kind === "element") elementLines++;
               const retry = !!core && kind === "element" && elementLines === 1 && !!target;
               let r;
@@ -4484,4 +4472,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-O3LON7GO.js.map
+//# sourceMappingURL=chunk-NP7OQRA6.js.map

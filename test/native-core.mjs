@@ -96,6 +96,9 @@ class FakeCore {
   typedValue = 'hello';
   mode = CORE_MODE;
   twist = () => undefined;
+  /** the token's LAST SCAN (the newest tree read, of any kind) and the front window of the list: what the core's key rule compares */
+  lastTree = null;
+  frontWindow = () => ROSTER.windows.find(w => w.id === ROSTER.front);
   conns = new Set();
   server = net.createServer((c) => {
     const conn = ++this.connections; this.conns.add(c); c.on('error', () => {}); c.on('close', () => this.conns.delete(c));
@@ -126,14 +129,25 @@ class FakeCore {
       default: return { done: verb };
     }
   }
+  /** THE CORE'S KEY RULE (every core that marks; `old` is as it was): type / paste / keypress / scroll with no address. With `app`: only the front application. Without: there must have been a
+   *  tree read and the front window must be THE WINDOW OF THAT READ. The rule knows no sheet. */
+  keyRule(req) {
+    const args = req.args?.args ?? {};
+    if (this.mode === 'old' || req.token !== TOKEN || req.op !== 'act' || !['keypress', 'type', 'paste', 'scroll'].includes(req.args.verb) || args.ref !== undefined || args.x !== undefined) return null;
+    const f = this.frontWindow(), no = (message) => ({ code: 'no_target', message: `no_target: ${message}` });
+    if (args.app !== undefined) return args.app === f?.app ? null : no(`the front application is "${f?.app}", not "${args.app}"`);
+    if (!this.lastTree) return no('needs an address from scan, or app');
+    return f?.id === this.lastTree.id ? null : no(`the front window of "${f?.app}" is not the window you scanned ("${this.lastTree.title ?? ''}"); pass an address (it clicks the element first), bring that window forward, or pass app: "<name>" to type into the front application on purpose`);
+  }
   handle(c, conn, sent) {
     const real = this.mode === 'real' || this.mode === 'capture';
     const req = real ? toFake(sent) : sent;
     this.requests.push({ ...req, conn });
-    const t = marksOf(this.mode, req, this.twist(req, conn));
+    const refused = this.keyRule(req);   // before the twist: a refused key reaches nothing
+    const t = refused ? { error: refused } : marksOf(this.mode, req, this.twist(req, conn));
     if (t === 'close') { c.destroy(); return; }
     if (t === 'silent') return;
-    const reply = (o) => { const line = JSON.stringify(real ? realShape(req, structuredClone({ v: this.replyVersion, id: req.id, ...o })) : { v: this.replyVersion, id: req.id, ...o }) + '\n'; return real ? line.replace(/"x11:(\d+)"/g, '"cg:$1"') : line; };
+    const reply = (o) => { if (req.op === 'tree' && o.ok) { const r = o.result?.result; this.lastTree = { id: r?.window, app: r?.app, title: r?.title }; } const line = JSON.stringify(real ? realShape(req, structuredClone({ v: this.replyVersion, id: req.id, ...o })) : { v: this.replyVersion, id: req.id, ...o }) + '\n'; return real ? line.replace(/"x11:(\d+)"/g, '"cg:$1"') : line; };
     let line;
     if (t && 'error' in t) line = reply({ ok: false, error: t.error });
     else if (t && 'result' in t) line = reply({ ok: true, result: t.result });
@@ -155,6 +169,10 @@ async function check(name, fn) {
   catch (e) { ok(false, `${name} -- ${String(e?.message ?? e).slice(0, 600)}`); }
   finally { await core.stop(); }
 }
+/** a real core takes text or a key with no address only after the token has read the window that is in front: that read, as if made before the check */
+const looked = () => { const f = core.frontWindow(); core.lastTree = { id: f.id, app: f.app, title: f.title }; };
+/** 0.16.7: a key line with the script window's own sheet in front stops and says how to send the key; `n` = the sheet's number when a list the caller holds shows it */
+const SHEET_STOP = /no_target: the script's window has its own sheet in front: scan the sheet \(scan app=… (window=\d+|to see its number)\) and send the key there; nothing was sent/;
 const fails = async (p) => { try { await p; } catch (e) { return e; } throw new Error('expected a failure'); };
 
 // ── the lever and the configuration ──
@@ -239,6 +257,7 @@ await check('reads: size, windows, stack, state, front; one connection, the toke
   await b.close();
 });
 await check('acts: the verb and arguments sent for each method', async () => {
+  looked();
   const b = core.backend();
   await b.move({ x: 10.4, y: 20.6 });
   await b.click({ x: 5, y: 6 }, 'left', 2);
@@ -339,6 +358,7 @@ await check(`refusals: each of ${CODES.length} codes reaches the caller with the
   await b.close();
 });
 await check('needs_approval says the call was not done', async () => {
+  looked();
   core.twist = (r) => (r.op === 'hello' ? undefined : { error: { code: 'needs_approval', message: 'not done', data: { approval: 'a-42' } } });
   const b = core.backend();
   assert.match((await fails(b.type('abc'))).message, /approval a-42.*not done/);
@@ -422,6 +442,7 @@ await check('a read that meets a closing connection is asked once more, and only
   await b.close();
 });
 await check('an act whose connection closes before the answer is never sent twice', async () => {
+  looked();
   core.twist = (r) => (r.op === 'act' ? 'close' : undefined);
   const b = core.backend();
   assert.match((await fails(b.type('abc'))).message, /closed the connection before it answered type\. Whether type was done is NOT known/);
@@ -621,6 +642,7 @@ await check('insert: set_value insert:true types without clearing; set_value alo
   await other.d.close();
 });
 await check('text is sent as text: printable characters given to key are refused, naming type; nothing is sent or written down', async () => {
+  looked();
   const { d, home } = eltool();
   for (const t of ['h u n t e r 2', 'hunter2', 'a b', 'shift+a shift+b']) {
     const r = await d.handle({ action: 'key', text: t, ...step1 });
@@ -767,6 +789,7 @@ const longCall = (how, t) => (how === 'run' ? { action: 'run', script: `type ${J
 const refusing = (code) => (r) => (r.op === 'act' && ['type', 'paste'].includes(r.args.verb) ? { error: { code, message: echoing(r.args.args.text) } } : undefined);
 
 await check('a refused type, paste and run script of 30,000 characters: the reason code comes first, and no piece of the text is in the result or the log', async () => {
+  looked();
   for (const [name, t] of [['varied', varied(30_000)], ['one character', repeated(30_000)]]) {
     for (const [code, how] of LONG_CASES) {
       core.twist = refusing(code);
@@ -815,6 +838,7 @@ await check('200,000 and 100,000 characters in a refusal: the reason code first,
   }
 });
 await check('characters whose case changes the length (U+0130, sharp s, ligatures), echoed in another case: replaced', async () => {
+  looked();
   let t = ''; for (let i = 0; t.length < 300; i++) t += `İs${i} groß ﬁle ǰ ΐ ŉ ΟΔΟΣ Ünï K;`;
   t = t.slice(0, 300);
   assert.ok(t.toLowerCase().length !== t.length && t.toUpperCase().length !== t.length);
@@ -849,6 +873,7 @@ await check('a scrub step that throws: the reason code, its sentence and the dro
   assert.ok(s.message.startsWith(`scope: ${CORE_REASONS.scope} — `) && !leak(s.message, t), s.message);
 });
 await check('a reply the client cannot put into words (through the tool and at the handshake): the code and the note, no text', async () => {
+  looked();
   const t = `${PASSWORD_LINE} and more words of the request`;
   const unreadable = { toString: 1, valueOf: 1 };   // as JSON may carry it: String() of this throws
   for (const error of [(a) => ({ code: 'secure_field', message: `echo ${a.text}`, data: { kind: unreadable } }), () => ({ code: 'secure_field', message: unreadable })]) {
@@ -950,6 +975,7 @@ await check('2: after no_platform or scope the after-act screenshot is asked for
   }
 });
 await check('2: a run and a fill say it once and ask no more; a refusal that does not mean "no pictures" is reported each time, as before', async () => {
+  looked();
   core.twist = noShots('no_platform', 'capture is not built here');
   const { d } = tool();
   const run = await d.handle({ action: 'run', script: 'click 5,5' });
@@ -1051,6 +1077,7 @@ await check('4: a cut echo of 6 characters or more from the start or the end is 
 });
 
 await check('5: the approval id is cleaned like the message; a code that is not a code is unknown (a token sent as the code)', async () => {
+  looked();
   const typed = 'quartz lamp 3141';
   const { d, home } = tool();
   core.twist = (r) => (r.op === 'act' && r.args.verb === 'type' ? err('needs_approval', 'not done', { approval: `id-${r.token}-${r.args.args.text}` }) : undefined);
@@ -1070,6 +1097,7 @@ await check('5: the approval id is cleaned like the message; a code that is not 
   await d.close();
 });
 await check('5: a refusal of 5 MB comes back in under a second, cut and said to be cut', async () => {
+  looked();
   const lorem = 'lorem ipsum '.repeat(440_000);
   const typed = `\n${'x'.repeat(4999)}`;
   for (const [say, t] of [[() => lorem, 'some words here'], [(x) => `${x}${lorem}`, 'some words here'], [(x) => x.repeat(1000), typed]]) {
@@ -1146,6 +1174,7 @@ await check('6: a click by ref names the element; a run script can click by ref 
 });
 
 await check('7: inside run an unknown outcome is UNKNOWN, not FAILED; its line starts with the reason code and the script stops there', async () => {
+  looked();
   const cases = [
     ['no_result', (r) => ({ raw: () => [JSON.stringify({ v: 1, id: r.id, ok: true }) + '\n'] })],
     ['uncertain', () => err('uncertain', 'an earlier call is open')],
@@ -1648,6 +1677,7 @@ await check('10.3: a pick with no app directly after one application\'s list rea
 const desk = (kind = CORE_MODE) => {
   const mode = (CORE_MODE === 'real' || CORE_MODE === 'capture') && kind === 'new' ? CORE_MODE : kind, confirms = mode !== 'old';   // in the `real` run a check that asks for a new core gets the real-shaped one
   core.mode = mode;
+  core.frontWindow = () => st.windows[0];
   const st = { mode, windows: [win(6291458, 'Mailer', 'Inbox', [400, 200], [500, 400]), win(6291457, 'Editor', 'Notes', [100, 100], [600, 400])], refuse: null, deaf: false, steal: false, read: '', readId: '', reached: [], after: null,
     main: null, rowsOf: {}, stuck: false, refused: [], answer: null, strict: false, sheetBlocks: true, state: 's1-0badcafe', nReads: 0, acted: [] };
   const lift = (id) => { const i = st.windows.findIndex(w => w.id === id); if (i > 0) st.windows.unshift(...st.windows.splice(i, 1)); };
@@ -1773,7 +1803,7 @@ await check('S.5: a second scan names a new target and says so; a ref of the ear
   assert.match(text(r), /L4 scan app=Mailer .*the script's window is now Mailer "Inbox"/);
   assert.deepEqual(st.reached.map(([v, to]) => `${v}:${to}`), ['click:Editor', 'keypress:Editor', 'keypress:Mailer', 'type:Mailer']);
   st.front();
-  const f = await script(d, `${HEAD}focus Mailer\nkey cmd+a`);
+  const f = await script(d, `${HEAD}focus Mailer\nscan\nkey cmd+a`);   // (the core takes a key only for the window of the last read)
   assert.ok(!f.isError, text(f));
   assert.match(text(f), /L3 focus Mailer .*the script's window is now Mailer "Inbox"/);
   assert.deepEqual(st.reached.map(([v, to]) => `${v}:${to}`), ['click:Editor', 'keypress:Mailer']);
@@ -1799,6 +1829,7 @@ await check('S.7: a script whose first name is a ref the caller holds: that wind
   assert.ok(!r.isError, text(r));
   assert.deepEqual(elsewhere(st), []);
   st.front();
+  await d.handle({ action: 'scan', app: 'Mailer' });   // the core takes a key with no address only for the window of the last read
   const s2 = await script(d, 'key cmd+a\nscan app=Editor\nkey cmd+s');
   assert.ok(!s2.isError, text(s2));
   assert.match(text(s2), /1 input line\(s\) before the script's window was set went to the front window/);
@@ -1817,7 +1848,7 @@ await check('S.8: a point under another application\'s window is not clicked; `l
   assert.deepEqual(st.reached.map(([v]) => v), ['click']);
   st.front();
   st.after = (verb) => { if (verb === 'execute') st.windows.unshift(win(88, 'xclock', 'Clock', [10, 10], [50, 50])); };
-  const ok2 = await script(d, `${HEAD}launch xclock\nkey cmd+a`);
+  const ok2 = await script(d, `${HEAD}launch xclock\nscan app=xclock\nkey cmd+a`);   // (the core takes a key only for the window of the last read)
   assert.ok(!ok2.isError, text(ok2));
   assert.deepEqual(st.reached.map(([v, to]) => `${v}:${to}`), ['click:Editor', 'keypress:xclock']);
   assert.match(text(await script(d, 'scan app=Editor\nlaunch xclock\npress e1')), /no_target: e1 is not from a scan of the script's window/);
@@ -2094,7 +2125,7 @@ await check('V.13: in a script the label lines act in the sheet of the script\'s
   assert.doesNotMatch(text(r) + log(home), /INVENTED/);
   await d.close();
 });
-await check('V.14: a script label that is only under the sheet: one retry, then the core\'s words; a key line with the sheet in front goes to the sheet (0.16.5)', async () => {
+await check('V.14: a script label that is only under the sheet: one retry, then the core\'s words; a key line with the sheet in front stops (0.16.7)', async () => {
   const st = sheetDesk(); let { d } = eltool(); let f = focused().length;
   const r = text(await script(d, 'scan app=Editor\nset_value TextField "Subject" -- INVENTED-q7'));
   assert.match(r, /STOPPED at line 2 .*covered: a sheet, dialog or other window is on top/s);
@@ -2102,8 +2133,8 @@ await check('V.14: a script label that is only under the sheet: one retry, then 
   await d.close();
   const k = sheetDesk(); ({ d } = eltool()); f = focused().length;
   const q = text(await script(d, 'scan app=Editor\npress Button "OK"\nkey Return'));
-  assert.match(q, /^script ok[\s\S]*L3 key Return .*sent to the sheet of Editor "Notes"/);
-  assert.deepEqual(k.reached.map(([v]) => v), ['click', 'keypress']);
+  assert.match(q, /STOPPED at line 3 /); assert.match(q, SHEET_STOP);
+  assert.deepEqual(k.reached.map(([v]) => v), ['click']);
   await d.close();
 });
 
@@ -2366,7 +2397,7 @@ await check('W.1: the field run: with the sheet open, its button is found by lab
   for (const call of ['script', 'direct', 'numbered']) {
     const st = realDesk(); const { d } = eltool();
     if (call === 'numbered') await d.handle({ action: 'scan', app: 'Editor' });
-    const r = call === 'script' ? await script(d, `${LABEL_SCRIPT}\nkey Tab`) : await d.handle(byLabel('close sheet', call === 'numbered' ? { window: 3 } : {}));
+    const r = call === 'script' ? await script(d, LABEL_SCRIPT) : await d.handle(byLabel('close sheet', call === 'numbered' ? { window: 3 } : {}));
     assert.ok(!r.isError, `${call}: ${text(r)}`);
     assert.match(text(r), call === 'script' ? /found in the sheet of the window/ : IN_SHEET, call);
     assert.deepEqual(st.acted, ['click sheet:close sheet'], call);
@@ -2421,25 +2452,20 @@ await check('W.4: a tree with more rows than one read is read to its end; a tree
   await d.close();
 });
 
-const SENT = /sent to the sheet of Editor "Notes"/;
-await check('W.5: a key line with the window\'s own sheet in front goes to that sheet and says so; the window list is asked about the sheet once', async () => {
+await check('W.5: a key line with the window\'s own sheet in front stops, sends nothing and says how; the window list is asked about the sheet once', async () => {
   for (const line of ['key Return', 'key cmd+a', 'hotkey paste']) {
-    const st = realDesk(); const { d } = eltool(); const f = focused().length;
-    const r = await script(d, `scan app=Editor\n${line}`);
-    assert.ok(!r.isError && /^script ok/.test(text(r)), `${line}: ${text(r)}`);
-    assert.match(text(r), SENT, line);
-    assert.doesNotMatch(text(r), /brought/, line);
-    assert.deepEqual([st.reached, focused().length - f], [[['keypress', 'Editor']], 1], line);
-    await d.close();
+    for (const behind of [false, true]) {   // the sheet in front already, or brought with its window from behind another application
+      const st = realDesk(); const { d } = eltool(); if (behind) cover(st);
+      const n = trees().length;
+      const r = await script(d, `scan app=Editor\n${line}`);
+      assert.equal(r.isError, true, `${line}: ${text(r)}`);
+      assert.match(text(r), SHEET_STOP, line);
+      assert.doesNotMatch(text(r), /script ok|sent to the sheet|brought/, line);
+      assert.deepEqual([st.reached, trees().slice(n)], [[], [PARENT]], line);
+      await d.close();
+    }
   }
-  // behind another application: the window is brought, the core puts its sheet in front, the key goes there
-  const st = realDesk(); const { d } = eltool(); cover(st);
-  const r = await script(d, 'scan app=Editor\nkey Return');
-  assert.ok(!r.isError, text(r));
-  assert.match(text(r), SENT); assert.match(text(r), /brought Editor "Notes" to the front first/);
-  assert.deepEqual(st.reached, [['keypress', 'Editor']]);
-  await d.close();
-  // without a sheet nothing is said
+  // without a sheet the key goes and nothing is said
   const q = shut(realDesk()); const t = eltool(); q.windows = [q.windows.find(w => w.id === PARENT), ...q.windows.filter(w => w.id !== PARENT)];
   const p = await script(t.d, 'scan app=Editor window=Notes\nkey Return');
   assert.ok(!p.isError, text(p)); assert.doesNotMatch(text(p), /sheet/);
@@ -2524,7 +2550,7 @@ await check('W.8: an unknown press whose window is still listed stays unknown; a
   }
   const st = realDesk(); const { d } = eltool();
   st.after = (verb, args) => { if (verb === 'click') st.windows = st.windows.filter(w => w.id !== SHEET); };
-  const r = await script(d, 'scan app=Editor\npress "close sheet"\nkey cmd+a');
+  const r = await script(d, 'scan app=Editor\npress "close sheet"\nscan\nkey cmd+a');   // (after the sheet's read the core takes no key for the window until it is read again)
   assert.ok(!r.isError, text(r));
   assert.doesNotMatch(text(r), /window closed/);
   await d.close();
@@ -2600,8 +2626,8 @@ await check('W.13: one line asks the marked list at most once, and only when the
   for (const line of ['key Return', 'hotkey paste', 'key cmd+a cmd+b Return']) {
     const st = realDesk(); const { d } = eltool();
     const n = core.ops().length; const r = await script(d, `scan app=Editor\n${line}`);
-    assert.ok(!r.isError, `${line}: ${text(r)}`);
-    assert.equal(marksAsked(n), 1, line);
+    assert.match(text(r), SHEET_STOP, line);
+    assert.deepEqual([marksAsked(n), st.reached], [1, []], line);
     await d.close();
   }
   for (const line of ['key Return', 'key cmd+a cmd+b']) {
@@ -2841,6 +2867,65 @@ await check('X.7: the braces take app=, window= and role= and nothing else; a la
   assert.equal(parseLine('press {x}', 1, { core: true }).action.label, '{x}');
   assert.deepEqual(parseLine('press {"a, {b}", app="E, F", role=Button}', 1, { core: true }).action, { action: 'press', role: 'Button', label: 'a, {b}', named: { app: 'E, F' } });
   assert.equal(pressed().length, c);
+  await d.close();
+});
+
+// ── 0.16.7: a key line and the script window's own sheet, on the core's key rule (the fake's keyRule: no address = only the window of the token's last tree read) ──
+const KEYS_167 = ['key Return', 'key space', 'key Tab', 'key escape', 'hotkey paste'];
+const NOTES = 'scan app=Editor window=Notes';
+/** the tree reads (by id) and keypresses from request `n` on, in order */
+const calls = (n) => core.ops().slice(n).flatMap(o => (o.op === 'tree' ? [`tree ${o.args.container}`] : o.op === 'act' && o.args.verb === 'keypress' ? [o.args.args.app === undefined ? 'keypress' : 'keypress app='] : []));
+const S = `tree ${SHEET}`, PT = `tree ${PARENT}`;
+
+await check('Y.0: the fake follows the core\'s key rule: no scan and no app is refused; no app only for the window of the last read; app only for the front application', async () => {
+  realDesk(); const b = core.backend({ platform: 'darwin' });
+  assert.match((await fails(b.key('Return'))).message, /needs an address from scan, or app/);
+  await b.axScan({ id: PARENT.replace('x11', 'cg') });   // (this desk answers in the core's shape)
+  assert.match((await fails(b.key('Return'))).message, /the front window of "Editor" is not the window you scanned \("Notes"\)/);
+  assert.match((await fails(b.client.call('act', { verb: 'keypress', args: { key: 'Tab', modifiers: [], app: 'Mailer' } }, { what: 'keypress', act: true }))).message, /the front application is "Editor", not "Mailer"/);
+  await b.client.call('act', { verb: 'keypress', args: { key: 'Tab', modifiers: [], app: 'Editor' } }, { what: 'keypress', act: true });
+  await b.axScan({ id: SHEET.replace('x11', 'cg') });
+  await b.key('Return');
+});
+await check('Y.1: with the script window\'s own sheet in front, Return, space, Tab, Escape and a hotkey send nothing and the sheet is not read, in every core that marks', async () => {
+  for (const mode of ['new', 'real', 'capture']) for (const line of KEYS_167) {
+    const st = sheetDesk(mode, PANEL_SHEET); const { d } = eltool(); const n = core.ops().length;
+    const r = await script(d, `${NOTES}\n${line}`);
+    assert.equal(r.isError, true, `${mode} ${line}: ${text(r)}`);
+    assert.match(text(r), /STOPPED at line 2 /, line); assert.match(text(r), SHEET_STOP, line);
+    assert.match(text(r), /to see its number/, line);   // no list is held after a scan by title
+    assert.doesNotMatch(text(r), /script ok|sent to the sheet/, line);
+    assert.deepEqual([calls(n), st.reached], [[PT], []], `${mode} ${line}`);
+    await d.close();
+  }
+});
+await check('Y.2: the way that works: scan the sheet\'s own window, then the key goes to it; the stop gives its number from the list held', async () => {
+  for (const mode of ['new', 'real', 'capture']) for (const line of KEYS_167) {
+    const st = sheetDesk(mode, PANEL_SHEET); const { d } = eltool();
+    await d.handle({ action: 'scan', app: 'Editor' });   // the caller holds the application's list
+    const stop = await script(d, `scan app=Editor\n${line}`);
+    const number = /scan app=… window=(\d+)\)/.exec(text(stop))?.[1];
+    assert.ok(stop.isError && number, `${mode} ${line}: ${text(stop)}`);
+    assert.deepEqual(st.reached, [], line);
+    const n = core.ops().length;
+    const r = await script(d, `scan app=Editor window=${number}\n${line}`);
+    assert.ok(!r.isError && /^script ok/.test(text(r)), `${mode} ${line}: ${text(r)}`);
+    assert.match(text(r), /the script's window: Editor \(read window #\d+ of \d+ listed: \(untitled\)/, line);
+    assert.deepEqual([calls(n), st.reached], [[S, 'keypress'], [['keypress', 'Editor']]], `${mode} ${line}`);
+    await d.close();
+  }
+});
+await check('Y.3: a script of three key lines stops at the first; a sheet that opens between two keys of one line stops the rest', async () => {
+  let st = realDesk(); let { d } = eltool(); let n = core.ops().length;
+  const r = await script(d, `${NOTES}\nkey Tab\nkey Return\nkey Escape`);
+  assert.match(text(r), /STOPPED at line 2 /); assert.match(text(r), SHEET_STOP);
+  assert.deepEqual([calls(n), st.reached], [[PT], []]);
+  await d.close();
+  st = realDesk(); const sheet = st.windows.find(w => w.id === SHEET); shut(st); ({ d } = eltool());
+  st.after = (verb) => { if (verb === 'keypress') st.windows.unshift(sheet); };
+  const q = await script(d, `${NOTES}\nkey Tab Return`);
+  assert.match(text(q), /has its own sheet in front: .*; the rest of this line was not sent/);
+  assert.equal(st.reached.length, 1);
   await d.close();
 });
 

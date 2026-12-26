@@ -405,6 +405,7 @@ function nativeCoreBackend(apps, o = {}) {
     const rows = r.windows.filter((w) => !w.own);
     return rows.find((w) => (w.id === target || localWindowId(w.id) === target || /^\d+$/.test(target) && Number(localWindowId(w.id)) === Number(target)) && has(w)) ?? rows.find((w) => w.app.toLowerCase() === t && has(w)) ?? (title ? void 0 : rows.find((w) => !!t && (w.title ?? "").toLowerCase().includes(t)));
   };
+  let listedNumber = (_w) => 0;
   const b = {
     name,
     gated: true,
@@ -546,10 +547,9 @@ function nativeCoreBackend(apps, o = {}) {
       if (!w) throw t.id !== null || h.bring === false ? gone(t, tail) : no("no_target");
       const found = w.id, now = t.id !== null ? t : asTarget(w);
       if (h.bring === false) return { w: now, brought: false };
-      let brought = false, sheet = false, focused = false;
-      const ask = h.keys, first = r.front;
-      const inFront = () => r.front === found || (sheet = !!ask?.id && r.front === ask.id);
-      if (!inFront()) {
+      let brought = false;
+      const ask = h.keys;
+      if (r.front !== found) {
         let code = "not_front";
         try {
           await act("windowAction", { action: "focus", windowId: found });
@@ -562,19 +562,18 @@ function nativeCoreBackend(apps, o = {}) {
         }
         for (let i = 0; ; i++) {
           r = await roster();
-          if (inFront() || i >= 3 || code !== "not_front") break;
+          if (r.front === found || i >= 3 || code !== "not_front") break;
           await new Promise((res) => setTimeout(res, 150));
         }
         const f = front(r);
-        if (r.front !== found && !sheet && ask && !ask.asked && t.id !== null && f && !f.own && appName(f.app) === appName(t.app) && (f.pid ?? null) === t.pid && r.windows.some((x) => x.id === found && !x.own)) {
+        if (r.front !== found && ask && !ask.asked && t.id !== null && f && !f.own && appName(f.app) === appName(t.app) && (f.pid ?? null) === t.pid && r.windows.some((x) => x.id === found && !x.own)) {
           await askForSheet(now, found, ask);
-          inFront();
         }
-        if (sheet && first === ask.id) {
-          focused = brought;
-          brought = false;
+        if (ask?.id && r.front === ask.id) {
+          const n = listedNumber(front(r));
+          throw new CoreRefusal(`no_target: the script's window has its own sheet in front: scan the sheet (scan app=\u2026 ${n ? `window=${n}` : "to see its number"}) and send the key there; ${tail}`, "no_target");
         }
-        if (r.front !== found && !sheet) throw r.windows.some((x) => x.id === found && !x.own) ? no(code) : gone(now, tail);
+        if (r.front !== found) throw r.windows.some((x) => x.id === found && !x.own) ? no(code) : gone(now, tail);
       }
       const at = r.windows.findIndex((x) => x.id === found && !x.own);
       if (at < 0) throw gone(now, tail);
@@ -584,7 +583,7 @@ function nativeCoreBackend(apps, o = {}) {
         const why = !holds(w) ? "outside" : r.windows.some((x, i) => !x.own && !x.minimized && (i < at || x.layer > w.layer) && (x.app !== w.app || x.pid !== w.pid) && holds(x)) ? "covered" : "";
         if (why) throw new CoreRefusal(`${why === "covered" ? "covered" : "no_target"}: that point is ${why === "covered" ? "under another application's window, not in" : "outside"} the script's window (${which}); ${tail}`, why === "covered" ? "covered" : "no_target");
       }
-      return { w: now, brought, ...sheet ? { sheet } : {}, ...focused ? { focused } : {} };
+      return { w: now, brought };
     },
     async closed(t) {
       try {
@@ -607,6 +606,7 @@ function nativeCoreBackend(apps, o = {}) {
       const exact = rows.filter((w) => w.app.toLowerCase() === a);
       return exact.length ? exact : rows.filter((w) => w.app.toLowerCase().includes(a));
     };
+    listedNumber = (w) => (held.get(w.app.toLowerCase())?.entries.findIndex((e) => e.id === w.id && e.pid === (w.pid ?? null) && e.title === (w.title ?? "")) ?? -1) + 1;
     const appKey = (r, a) => a ? [...new Set(matching(r, a, "").map((w) => w.app.toLowerCase()))].sort().join("\n") : "";
     const frame = (w) => `${int(w.size[0])}x${int(w.size[1])} at ${int(w.at[0])},${int(w.at[1])}`;
     const named = (w) => `${w.title ? JSON.stringify(w.title.replace(/[\u0000-\u001f]+/g, " ").slice(0, 60)) : "(untitled)"} ${frame(w)}`;
@@ -799,4 +799,4 @@ export {
   CORE_STALE_REF,
   nativeCoreBackend
 };
-//# sourceMappingURL=chunk-TPKVEEDG.js.map
+//# sourceMappingURL=chunk-BFBWRNU6.js.map
