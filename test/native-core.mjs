@@ -11,6 +11,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { createDesktop, registerDesktopTool, CAPABILITIES } from '../dist/desktop.js';
 import { parseWindowRows } from '../dist/guards.js';
+import { parseLine } from '../dist/desktop-script.js';
 import { createVerbs } from '../dist/verbs.js';
 import { nativeCoreBackend, nativeCoreLever, resolveNativeCoreConfig } from '../dist/native-core.js';
 import { CORE_REASONS, CORE_UNKNOWN_OUTCOME, CORE_WORDS_DROPPED, refusalOf, CoreRefusal, LineSplitter, NATIVE_CORE_CAPABILITIES, coreKey, coreKeys, scrubText, coreSocketForData, encodeCoreRequest, fnv1a64, pngFromBgrx } from '../dist/native-core-protocol.js';
@@ -24,7 +25,9 @@ process.on('exit', () => { fs.rmSync(ROOT, { recursive: true, force: true }); })
 let seq = 0;
 const folder = () => { const d = path.join(ROOT, `d${++seq}`); fs.mkdirSync(d, { mode: 0o700 }); return d; };
 
-// THREE FAKE MODES, and the whole file is run against each (NCT_CORE=old, then NCT_CORE=real):
+// FOUR FAKE MODES, and the whole file is run against each (NCT_CORE=old, then NCT_CORE=real, then NCT_CORE=capture):
+//   capture: the answers in the shape of `real`, but THE PARENT'S TREE HOLDS NONE OF THE SHEET'S ROWS (the sheet is read by its own id; row ids are places in ONE tree). A core may answer
+//     either way. The 0.16.6 checks also give the sheet no title (null) and a tree of 30 rows where no limit is asked.
 //   real: the `new` behaviour, answering in the SHAPE of the core: window ids of one form `cg:<n>` in the window list and as a tree's `window`; the list asked with `main: true` has `main`,
 //     `has_sheet` and `sheet_of` (null when none) on EVERY row and none of them otherwise; a tree answer has app, more, rows, shown, state_id, title, total, window; and THE TREE OF A WINDOW
 //     WHOSE SHEET IS OPEN CONTAINS THE SHEET'S ROWS (a row of role Sheet, then the sheet's controls). The checks write `x11:` ids: they are turned into `cg:` on the way out and back on the
@@ -32,7 +35,7 @@ const folder = () => { const d = path.join(ROOT, `d${++seq}`); fs.mkdirSync(d, {
 //   new (the default): a core that confirms a focus (`not_front` when the window cannot be shown in front), refuses `covered` for an element under another application's window or under a sheet,
 //     and marks a sheet in the window list asked with `main: true` (`sheet_of` on the sheet's row, `has_sheet` on its window's)
 //   old: a focus answers done whether or not anything came to the front, no `covered` for it, and no sheet marks
-const CORE_MODE = ['old', 'real'].includes(process.env.NCT_CORE) ? process.env.NCT_CORE : 'new';
+const CORE_MODE = ['old', 'real', 'capture'].includes(process.env.NCT_CORE) ? process.env.NCT_CORE : 'new';
 /** what a window list may carry: without `main: true` none of the marks; a core of the old kind marks no sheet */
 function marksOf(mode, req, out) {
   const rows = req.op === 'roster' && out?.result?.result?.windows;
@@ -124,7 +127,7 @@ class FakeCore {
     }
   }
   handle(c, conn, sent) {
-    const real = this.mode === 'real';
+    const real = this.mode === 'real' || this.mode === 'capture';
     const req = real ? toFake(sent) : sent;
     this.requests.push({ ...req, conn });
     const t = marksOf(this.mode, req, this.twist(req, conn));
@@ -1643,7 +1646,7 @@ await check('10.3: a pick with no app directly after one application\'s list rea
 /** a desktop that behaves like one: a point click raises the window under the point, the core's focus verb raises a window, an element action raises nothing. The list is front first.
  *  `reached` = for every input, the application it reached */
 const desk = (kind = CORE_MODE) => {
-  const mode = CORE_MODE === 'real' && kind === 'new' ? 'real' : kind, confirms = mode !== 'old';   // in the `real` run a check that asks for a new core gets the real-shaped one
+  const mode = (CORE_MODE === 'real' || CORE_MODE === 'capture') && kind === 'new' ? CORE_MODE : kind, confirms = mode !== 'old';   // in the `real` run a check that asks for a new core gets the real-shaped one
   core.mode = mode;
   const st = { mode, windows: [win(6291458, 'Mailer', 'Inbox', [400, 200], [500, 400]), win(6291457, 'Editor', 'Notes', [100, 100], [600, 400])], refuse: null, deaf: false, steal: false, read: '', readId: '', reached: [], after: null,
     main: null, rowsOf: {}, stuck: false, refused: [], answer: null, strict: false, sheetBlocks: true, state: 's1-0badcafe', nReads: 0, acted: [] };
@@ -1670,11 +1673,12 @@ const desk = (kind = CORE_MODE) => {
     return i >= 0 && !!row && ((st.sheetBlocks && !row._sheet && st.windows.some(w => w.sheet_of === id && w.pid === st.windows[i].pid)) || st.windows.slice(0, i).some(w => w.app !== st.windows[i].app && inside(w, row.at)));
   };
   const reply = (result) => ({ result: { intent: 'i', result, preflight: null } });
+  const held = (limit) => Math.min(st.cap ?? 2000, limit ?? (mode === 'capture' ? 30 : 250));
   st.front = () => { raise('x11:6291458'); st.reached.length = 0; };
   core.twist = (r) => {
     const answered = st.answer?.(r); if (answered !== undefined) return answered;
     if (r.op === 'roster') return reply({ displays: ROSTER.displays, front: st.windows[0]?.id ?? null, count: st.windows.length, windows: st.windows.map(w => (r.args.main ? { ...w, main: w.id === st.main } : w)) });
-    if (r.op === 'tree') { const w = st.windows.find(x => x.id === (r.args.container ?? st.windows[0].id)); if (!w) return { error: { code: 'no_target', message: 'gone' } }; st.read = w.app; st.readId = w.id; if (st.strict) st.state = `s${++st.nReads + 1}-0badcafe`; return reply({ ...TREE, state_id: st.state, window: w.id, app: w.app, title: w.title, rows: rowsOf(w.id).slice(0, r.args.limit ?? 250), total: rowsOf(w.id).length, shown: Math.min(rowsOf(w.id).length, r.args.limit ?? 250), more: Math.max(0, rowsOf(w.id).length - (r.args.limit ?? 250)) }); }
+    if (r.op === 'tree') { const w = st.windows.find(x => x.id === (r.args.container ?? st.windows[0].id)); if (!w) return { error: { code: 'no_target', message: 'gone' } }; st.read = w.app; st.readId = w.id; if (st.strict) st.state = `s${++st.nReads + 1}-0badcafe`; return reply({ ...TREE, state_id: st.state, window: w.id, app: w.app, title: w.title, rows: rowsOf(w.id).slice(0, held(r.args.limit)), total: rowsOf(w.id).length, shown: Math.min(rowsOf(w.id).length, held(r.args.limit)), more: Math.max(0, rowsOf(w.id).length - held(r.args.limit)) }); }
     if (r.op !== 'act') return undefined;
     const { verb, args } = r.args;
     if (st.strict && args.ref && args.state_id !== st.state) return { error: { code: 'stale', message: 'that state is not the current scan' } };   // the core acts only from its newest read
@@ -2691,6 +2695,153 @@ await darkCheck('lever set and no core: a plain error, and no built-in backend i
   assert.match(make('linux', 'real'), /^error: NEXUS_DESKTOP_CORE is set but the core's socket is not/);
   process.env.NEXUS_DESKTOP_CORE_SOCKET = path.join(core.dir, 'none.sock'); process.env.NEXUS_DESKTOP_CORE_TOKEN_FILE = core.tokenFile;
   for (const p of ['linux', 'darwin']) assert.match(make(p, 'real'), /^error: no desktop core is running/);
+});
+
+// ── 0.16.6: a core that keeps the sheet's rows out of the window's tree, and the field's lines written with braces ──
+// captureDesk() answers as that core does, in every run of this file: the untitled sheet listed first and in front; the parent's tree without the sheet's rows; 'el:0.1' is one control in each tree.
+const at = (id, ref, role, name, o = {}) => ({ ref, id, role, name, value: null, at: [200, 320], size: [80, 24], ...o });
+const BARE_PARENT = [at('el:0', 'e1', 'Window', 'Notes'), at('el:0.0', 'e2', 'Button', 'clicks: 0'), at('el:0.1', 'e3', 'Button', 'open sheet'), at('el:0.2', 'e4', 'TextField', 'plain field', { value: '' }),
+  at('el:0.3', 'e5', 'TextField', 'secure field'), at('el:0.4', 'e6', 'ScrollArea', 'rows'), ...Array.from({ length: 42 }, (_, i) => at(`el:0.4.${i}`, `e${i + 7}`, 'StaticText', `row ${i}`))];
+const BARE_SHEET = [at('el:0', 'e1', 'Sheet', null), at('el:0.0', 'e2', 'TextField', 'sheet field', { value: '' }), at('el:0.1', 'e3', 'Button', 'close sheet')];
+const captureDesk = (sheetRows = BARE_SHEET, parentRows = BARE_PARENT) => {
+  const st = desk('capture');
+  st.windows = [sheetWin({ title: null, at: [120, 297], size: [300, 120], focused: true }), win(6291457, 'Editor', 'Notes', [60, 178], [420, 358])];
+  st.rowsOf[SHEET] = sheetRows.map(r => ({ ...r })); st.rowsOf[PARENT] = parentRows.map(r => ({ ...r })); st.main = PARENT; st.strict = true;
+  return st;
+};
+/** a tool whose script has the PARENT as its window: a scan of the application gives the list, `window=2` picks the parent from it */
+const onParent = async () => { const { d, home } = eltool(); const r = await d.handle({ action: 'scan', app: 'Editor' }); assert.ok(!r.isError, text(r)); return { d, home }; };
+const PICK = 'scan app="Editor" window=2\n';
+const pressed = () => clicks().map(a => a.ref);
+const FIELD_LINES = ['press {"close sheet", app="Editor"}', 'press {"close sheet", app="Editor", window=2}', 'press {"close sheet", app="Editor", window=1}', 'press "close sheet"',
+  'press "close sheet" app="Editor"', 'press "close sheet" app="Editor" window=2', 'press "close sheet" app="Editor" window=1'];
+
+await check('X.0: the fake answers as the capture: the sheet first, untitled and marked; the parent tree cut at 30 of 48 without the sheet\'s rows; row ids per tree', async () => {
+  captureDesk(); const b = core.backend({ platform: 'darwin' }).client;
+  const roster = (await b.call('roster', { main: true }, { what: 'the window list' })).result;
+  assert.deepEqual(roster.windows.map(w => [w.title, w.main, w.has_sheet, w.sheet_of]), [[null, false, false, 'cg:6291457'], ['Notes', true, true, null]]);
+  const parent = (await b.call('tree', { container: 'cg:6291457' }, { what: 'the element scan' })).result, sheet = (await b.call('tree', { container: 'cg:6291459' }, { what: 'the element scan' })).result;
+  assert.deepEqual([parent.shown, parent.total, parent.more, sheet.shown, sheet.total, sheet.more], [30, 48, 18, 3, 3, 0]);
+  assert.ok(!parent.rows.some(r => r.name === 'close sheet' || r.role === 'Sheet'));
+  assert.deepEqual([parent.rows.find(r => r.id === 'el:0.1').name, sheet.rows.find(r => r.id === 'el:0.1').name], ['open sheet', 'close sheet']);
+});
+for (const line of FIELD_LINES) await check(`X.1: after a scan of the parent, ${line} presses the sheet's button, once, from the sheet's own read, and says so`, async () => {
+  const st = captureDesk(); const { d } = await onParent(); const c = pressed().length;
+  const r = await script(d, PICK + line);
+  assert.ok(!r.isError, text(r));
+  assert.match(text(r), /L2 press .*found in the sheet of the window/);
+  assert.deepEqual([st.acted, pressed().slice(c), trees().at(-1)], [['click sheet:close sheet'], ['e3'], SHEET]);
+  await d.close();
+});
+await check('X.2: set_value and insert written with braces go to the sheet\'s field; nothing typed is in a result', async () => {
+  for (const line of ['set_value {"sheet field", app="Editor"} -- INVENTED-q7', 'insert {"sheet field", app="Editor", window=2} -- INVENTED-q7', 'set_value TextField "sheet field" -- INVENTED-q7']) {
+    const st = captureDesk(); const { d, home } = await onParent();
+    const r = await script(d, PICK + line);
+    assert.ok(!r.isError, `${line}: ${text(r)}`);
+    assert.match(text(r), /found in the sheet of the window/, line);
+    assert.deepEqual(st.acted, ['type sheet:sheet field'], line);
+    assert.doesNotMatch(text(r) + log(home), /INVENTED/, line);
+    await d.close();
+  }
+});
+await check('X.3: a label only in the parent means the parent\'s control (a row past the first 30 too); one in both means the sheet\'s', async () => {
+  for (const [label, sheetRows, want] of [['open sheet', BARE_SHEET, 'click window:open sheet'], ['row 40', BARE_SHEET, 'click window:row 40'],
+    ['plain field', [...BARE_SHEET, at('el:0.2', 'e4', 'Button', 'plain field')], 'click sheet:plain field']]) {
+    for (const line of [`press {"${label}", app="Editor"}`, `press {"${label}", app="Editor", window=2}`, `press "${label}"`]) {
+      const st = captureDesk(sheetRows); st.sheetBlocks = false; const { d } = await onParent();
+      const r = await script(d, PICK + line);
+      assert.ok(!r.isError, `${line}: ${text(r)}`);
+      assert.deepEqual(st.acted, [want], line);
+      if (want.startsWith('click sheet')) assert.match(text(r), /found in the sheet of the window/, line); else assert.doesNotMatch(text(r), /found in the sheet/, line);
+      await d.close();
+    }
+  }
+});
+await check('X.4: the sheet of ANOTHER window of the application is never used, and `window=` on the line does not reach it', async () => {
+  for (const line of ['press {"close sheet", app="Editor"}', 'press {"close sheet", app="Editor", window=1}', 'press "close sheet" app="Editor" window=3']) {
+    const st = shut(captureDesk()); const other = win(6291470, 'Editor', 'Other', [700, 100], [300, 300], { pid: 4057 });
+    st.windows.unshift(win(6291471, 'Editor', null, [720, 120], [200, 200], { pid: 4057, sheet_of: other.id }), other); st.rowsOf['x11:6291471'] = BARE_SHEET;
+    const { d } = eltool(); const c = pressed().length;
+    const r = await script(d, `scan app=Editor window=Notes\n${line}`);
+    assert.equal(r.isError, true, `${line}: ${text(r)}`);
+    assert.match(text(r), /no element with that label in the window of "Editor" that was read; nothing was sent/, line);
+    assert.deepEqual([st.acted, pressed().length - c], [[], 0], line);
+    await d.close();
+  }
+});
+await check('X.5: a parent tree that stays cut does not stop a hit found whole in the sheet\'s own tree', async () => {
+  const st = captureDesk(); st.cap = 30; const { d } = await onParent();
+  const r = await script(d, `${PICK}press {"close sheet", app="Editor"}`);
+  assert.ok(!r.isError, text(r));
+  assert.deepEqual(st.acted, ['click sheet:close sheet']);
+  await d.close();
+});
+await check('X.6: a line that names another application than the script\'s window stops and sends nothing: no partial or containing name passes', async () => {
+  for (const line of ['press {"close sheet", app="Mailer"}', 'press "open sheet" app="Mailer"', 'set_value "sheet field" app="Mailer" -- INVENTED-q7',
+    'press {"close sheet", app="Editor Pro"}', 'press "close sheet" app="MetaEditor"', 'press {"close sheet", app="dit"}']) {
+    const st = captureDesk(); const { d } = await onParent();
+    const r = await script(d, PICK + line);
+    assert.equal(r.isError, true, `${line}: ${text(r)}`);
+    assert.match(text(r), /no_target: the line names the application .* and the script's window is Editor "Notes": .*nothing was sent/, line);
+    assert.deepEqual(st.acted, [], line);
+    await d.close();
+  }
+  for (const [scan, line] of [[PICK, 'press {"close sheet", app="eDITOR"}'], ['scan app=Edit window=Notes\n', 'press "close sheet" app="edit"']]) {
+    const st = captureDesk(); const { d } = await onParent();
+    if (scan !== PICK) await d.handle({ action: 'scan', app: 'Edit' });
+    const r = await script(d, scan + line);
+    assert.ok(!r.isError, `${line}: ${text(r)}`);
+    assert.deepEqual(st.acted, ['click sheet:close sheet'], line);
+    await d.close();
+  }
+});
+const MAIL_ROWS = [at('el:0', 'e1', 'Button', 'Send'), at('el:1', 'e2', 'Button', 'Close'), at('el:2', 'e3', 'TextField', 'Body', { value: '' })];
+const mailDesk = (front) => { const st = desk(); if (front !== 'Mailer') st.windows.reverse(); st.rowsOf['x11:6291458'] = MAIL_ROWS.map(r => ({ ...r })); return st; };
+const NAMED_LINES = (app) => [`press {"Send", app="${app}"}`, `press "Send" app="${app}"`, `set_value {"Body", app="${app}"} -- INVENTED-q7`, `set_value TextField "Body" app="${app}" -- INVENTED-q7`,
+  `insert {"Body", app="${app}"} -- INVENTED-q7`, `insert TextField "Body" app="${app}" -- INVENTED-q7`, `press {"Send", app="${app}", window=1}`, 'press {"Send", window="Inbox"}', 'press "Send" window="Inbox"'];
+await check('X.8: with no script window a label line with app= / window= is refused: nothing is looked up, brought forward or sent, whatever is in front', async () => {
+  for (const [front, app] of [['Editor', 'Mailer'], ['Mailer', 'Mailer'], ['Editor', 'Ghost']]) {
+    for (const first of NAMED_LINES(app)) {
+      const st = mailDesk(front); const { d } = eltool(); await d.handle({ action: 'screenshot' }); const n = core.ops().length;
+      const r = await script(d, `${first}\nkey Return`);
+      const at1 = `${front} in front: ${first}: ${text(r)}`;
+      assert.equal(r.isError, true, at1);
+      assert.match(text(r), /STOPPED at line 1 .*no_target: the line names an application \(or a window\) and the script has no window yet: scan app=… first; nothing was sent/, at1);
+      assert.doesNotMatch(text(r), /script ok|INVENTED|— in the window|the script's window:/, at1);
+      const beyond = core.ops().slice(n).filter(o => !(o.op === 'roster' || (o.op === 'act' && o.args.verb === 'screenshot')));
+      assert.deepEqual([beyond, st.acted, st.reached], [[], [], []], at1);
+      await d.close();
+    }
+  }
+});
+await check('X.9: after a scan of the application the same lines act in it; a label line without app= / window= and no script window is looked up in the front window, as before', async () => {
+  for (const line of NAMED_LINES('Mailer')) {
+    const st = mailDesk('Editor'); const { d } = eltool();
+    const r = await script(d, `scan app=Mailer\n${line}`);
+    assert.ok(!r.isError, `${line}: ${text(r)}`);
+    assert.deepEqual(st.acted, [line.startsWith('press') ? 'click window:Send' : 'type window:Body'], line);
+    assert.doesNotMatch(text(r), /INVENTED/, line);
+    await d.close();
+  }
+  for (const line of ['press "Send"', 'press {"Send"}']) {
+    const st = mailDesk('Mailer'); const { d } = eltool();
+    const r = await script(d, line);
+    assert.ok(!r.isError && /^script ok/.test(text(r)), `${line}: ${text(r)}`);
+    assert.deepEqual(st.acted, ['click window:Send'], line);
+    await d.close();
+  }
+});
+await check('X.7: the braces take app=, window= and role= and nothing else; a label that itself has braces stays a label', async () => {
+  captureDesk(); const { d } = eltool(); const c = pressed().length;
+  for (const line of ['press {"close sheet", aap="Editor"}', 'press {"close sheet" "other"}', 'press {"close sheet", app="Editor"']) {
+    const r = await script(d, line);
+    assert.match(text(r), /script NOT RUN/, `${line}: ${text(r)}`);
+  }
+  assert.equal(parseLine('press "{x}"', 1, { core: true }).action.label, '{x}');
+  assert.equal(parseLine('press {x}', 1, { core: true }).action.label, '{x}');
+  assert.deepEqual(parseLine('press {"a, {b}", app="E, F", role=Button}', 1, { core: true }).action, { action: 'press', role: 'Button', label: 'a, {b}', named: { app: 'E, F' } });
+  assert.equal(pressed().length, c);
+  await d.close();
 });
 
 console.log(fail ? `${fail} FAILED` : 'ALL PASS'); process.exit(fail ? 1 : 0);

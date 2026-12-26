@@ -21,9 +21,9 @@ function toRequest(id, a) {
     case "type":
       return { id, kind: "type", text: String(a.text ?? ""), ...a.type_via ? { via: a.type_via } : {}, ...a.char_delay_ms != null ? { charDelayMs: Number(a.char_delay_ms) } : {}, ...a.press_enter ? { pressEnter: true } : {} };
     case "set_value":
-      return { id, kind: "set_value", target: tgt(), text: String(a.text ?? ""), ...a.insert === true ? { insert: true } : {} };
+      return { id, kind: "set_value", target: tgt(), text: String(a.text ?? ""), ...a.insert === true ? { insert: true } : {}, ...a.named ? { named: a.named } : {} };
     case "press":
-      return { id, kind: "press", target: tgt() };
+      return { id, kind: "press", target: tgt(), ...a.named ? { named: a.named } : {} };
     case "scroll":
       return { id, kind: "scroll", ...a.coordinate ? { target: point(a.coordinate) } : {}, direction: a.scroll_direction ?? "down", amount: a.scroll_amount ?? 3 };
     case "left_click_drag":
@@ -43,9 +43,9 @@ function fromRequest(r) {
     case "type":
       return { action: "type", text: r.text, ...r.via ? { type_via: r.via } : {}, ...r.charDelayMs != null ? { char_delay_ms: r.charDelayMs } : {}, ...r.pressEnter ? { press_enter: true } : {} };
     case "set_value":
-      return { action: "set_value", text: r.text, ...t(r.target), ...r.insert ? { insert: true } : {} };
+      return { action: "set_value", text: r.text, ...t(r.target), ...r.insert ? { insert: true } : {}, ...r.named ? { _named: r.named } : {} };
     case "press":
-      return { action: "press", ...t(r.target) };
+      return { action: "press", ...t(r.target), ...r.named ? { _named: r.named } : {} };
     case "scroll":
       return { action: "scroll", scroll_direction: r.direction, scroll_amount: r.amount, ...t(r.target) };
     case "drag": {
@@ -65,4 +65,4 @@ export {
   fromRequest,
   isTyped
 };
-//# sourceMappingURL=chunk-TK6Q77J4.js.map
+//# sourceMappingURL=chunk-SURP2UPJ.js.map

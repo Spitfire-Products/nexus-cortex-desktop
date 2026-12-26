@@ -290,7 +290,8 @@ its window. A script's condition (`element` / `enabled`) reads the same way. Wit
 only window that is no sheet. A sheet counts only for the application and process of its window. With two sheets on the window, a caller that named `app` gets the list of windows and nothing is sent (a
 script's label is looked up in the script's window alone). With a core that marks no sheet, the sheet is one more window in the list, as before.
 
-**The sheet's rows in the window's tree.** A core's tree of a window whose sheet is open can hold the sheet's controls too: a row of role `Sheet`, then the sheet's controls (the rows whose id lies
+**The sheet's rows in the window's tree.** Cores answer in two ways. One keeps the sheet's controls out of the window's tree: they are only in the sheet's own tree, which is read by the sheet's id (as
+above), and row ids are then places in ONE tree. Another core's tree of a window whose sheet is open holds the sheet's controls too: a row of role `Sheet`, then the sheet's controls (the rows whose id lies
 under that row's id; where the ids do not show that, nothing is said about a sheet and the tree is searched in its order). Wherever a label or
 a condition reads such a tree (also with a core that does not mark sheets in its window list), a control of a sheet inside the rows that were read is taken before one of the window with the same label (an exact label still beats a
 partial one), and a result that names the window says `the sheet of ...` (a script line: `found in the sheet of the window`). A tree with no `Sheet` row, or with more than one, is searched in its order.
@@ -324,10 +325,17 @@ not sent`. To press Return wherever the focus is in the script's window (or in i
 refused before anything is sent, also for a direct click by ref. `insert e2 -- TEXT` (or `insert ROLE "LABEL" -- TEXT`) is the script form of `set_value insert:true`. A script step whose outcome is unknown
 (`no_result`, `uncertain`) is labelled `UNKNOWN`, not `FAILED`: its line starts with the reason code, the script stops there, and you read again before repeating.
 
-**A script has one target window.** From the first line that names an application or uses a ref (`scan app=…`, a step on a ref), the window that was read is the script's window. The result says which.
+**A script has one target window.** From the first `scan app=…`, `focus`, `launch` or step on a ref, the window of that line is the script's window (a label line names none). The result says which.
 Every later line is one of three kinds:
 - addressed to an element (a ref, or `press` / `set_value` / `insert` with `ROLE "LABEL"`): it is sent as that element's own action, and a label is looked up in the script's window only. A ref must be from
-  a scan of that window. No window has to be in front for this.
+  a scan of that window. No window has to be in front for this. A label line can also be written `press {"LABEL", app="…", window=…, role=…}` (`set_value` and `insert` too, with `-- TEXT`):
+  it is the same line as `press ROLE "LABEL" app=… window=…`. Only a line whose target begins with `{"` is this braces form (`{e3}`, `{}` or `{'x'}` are read as a label, as before), and a braces
+  line with anything else in it is not run. A label line's `app=` / `window=` choose no window: the line needs the script's window first (`scan app=…`). With a window it is looked up there and in
+  that window's own sheet: `window=` is not read (also the number of the sheet itself: the sheet's control is pressed because it is the script window's own sheet, and a sheet of another window is
+  never used), and `app=` must equal, ignoring case, the application name of the script's window or the `app=` of the script's own scan line; any other name stops the script (`no_target`, nothing
+  sent). Without a window a label line that carries `app=` or `window=` with a value is refused (`no_target: the line names an application (or a window) and the script has no window yet: scan app=… first; nothing was
+  sent`), whatever is in front; a label line without them is looked up in the front window, as before. An `app=` or `window=` with NO value (`app=`, `app=""`, also from an empty variable) counts as
+  not written, in both cases: write the name, or leave the key out.
 - a line that goes to whatever is in front (`key`, `hotkey`, a `type` or `paste` that follows no ref, `dclick` / `rclick` / `tclick`, a point click, `scroll`, `move`, `fill`): first the script's window is
   made the front window with the core's focus action, and the core's window list must then say it is in front (the line says when it had to be brought). Otherwise the script stops there:
   `<reason code>: the script's window (<app> "<title>") is not in front and could not be brought there; nothing was sent`. (On a `key` or `hotkey` line the window's own sheet in front counts too: see "The window's own sheet in front".) This is checked again before each further key of the same line. A point must lie in
@@ -360,10 +368,10 @@ This holds for `press`, and in a script for `click` / `left_click` by ref. A poi
 
 A dialog or sheet that opens as its own window is not the script's window (but see "A label and a sheet" for labels and "The window's own sheet in front" for key lines): the next line of the second kind tries to bring the script's window forward and stops when the dialog stays in front; `scan` it
 (`scan app=…`) to make it the target. Lines BEFORE the first line that names a window go to the front window under the ordinary rules, and the result counts them; when the first such line is a step on a
-ref you already hold, that window is the target from the first line on. A script that names no window at all behaves as it did before. Outside a script nothing of this applies.
+ref you already hold, that window is the target from the first line on. A script that names no window at all behaves as it did before, except a label line that carries `app=` or `window=`: that line is refused until the script has a window (see above). Outside a script nothing of this applies.
 
-**Known.** When the script's window is gone and another window of the same application is in front, a bare `scan` does not say that it is gone: it reads that window, which becomes the script's window, and a following key goes there (as in 0.16.4). A window whose title keeps changing cannot be picked by number. `click eN` on a plain text field can answer that the outcome is unknown (nothing visible changed) and stop the script: use `insert` or `set_value`. `window: n` without `app` is refused after a title-only list and after anything else came between (name the `app`). A script
-line has no `app=` for `press` / `set_value`: scan first. A dialog of the script's application that is its own window and is not marked as a sheet of the script's window stops a later key line until it is scanned; a sheet of the script's
+**Known.** When the script's window is gone and another window of the same application is in front, a bare `scan` does not say that it is gone: it reads that window, which becomes the script's window, and a following key goes there (as in 0.16.4). A window whose title keeps changing cannot be picked by number. `click eN` on a plain text field can answer that the outcome is unknown (nothing visible changed) and stop the script: use `insert` or `set_value`. `window: n` without `app` is refused after a title-only list and after anything else came between (name the `app`). A condition
+(`element` / `enabled`) takes no `app=` and no braces. A label line that says `window=` after the script has a window does not move to it: `scan` it. A dialog of the script's application that is its own window and is not marked as a sheet of the script's window stops a later key line until it is scanned; a sheet of the script's
 window stops a later line of the second kind that is no `key` or `hotkey` line. Where element ids are positions in the tree, a list whose rows shift between your scan and
 your ref line makes a ref mean the row now at that position: scan directly before the ref line. A `key Return` line goes to whatever holds the focus in the script's window (or its own sheet in front), not to the element of the line before it. A label that matches only partly in a sheet, with no exact match in
 the window under it, is taken in the sheet. `dclick`, `tclick`, `rclick` by ref
@@ -964,6 +972,11 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 
 ## Changes
 
+- **0.16.6** — the native core backend (experimental, off by default), from a run of 0.16.5 on a Mac. A script line written `press {"LABEL", app="…"}` (also with `window=`) searched for a label that began with
+  the brace and found nothing, while the same label without the braces worked: it is now the same line as `press "LABEL" app="…"` (`set_value` and `insert` too). Changed behaviour: a `press` / `set_value` / `insert` label line with `app=` or
+  `window=` before the script has a window is now refused with nothing sent (`scan app=…` first); 0.16.5 silently ignored `app=` there and could press in the front window. Once the script has a window, an
+  `app=` that names another application stops the script. The run's core keeps an open sheet's rows
+  out of its window's tree (the sheet is a window of its own, with no title); a label finds the sheet's control with such a core and with one whose window tree holds those rows.
 - **0.16.5** — the native core backend (experimental, off by default), from a run of 0.16.4 on a Mac. A label or condition takes a control of an open sheet (one inside the rows read) before one of the window with the same label also
   when it reads the window's own tree, but only where the tree's row ids show which rows lie under the sheet's row (where they do not, the rows are searched in the tree's order, as 0.16.4 did, and the
   window's own control can be the one taken); a tree with more rows is read further (to 2000) before anything is called absent; of a tree that is still cut only an exact label is acted on. A `key` or `hotkey` line with

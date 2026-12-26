@@ -78,10 +78,10 @@ import {
   compileProgram,
   humanLabel,
   runProgram
-} from "./chunk-SEFIV3RA.js";
+} from "./chunk-IRGZGGRH.js";
 import {
   fromRequest
-} from "./chunk-TK6Q77J4.js";
+} from "./chunk-SURP2UPJ.js";
 import {
   MACRO_NAME,
   closest,
@@ -95,7 +95,7 @@ import {
   parseMenuList,
   substitute,
   validateScript
-} from "./chunk-Z3QIS36H.js";
+} from "./chunk-TBRWWGNR.js";
 import {
   own
 } from "./chunk-DAFMYE6V.js";
@@ -234,7 +234,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.16.5";
+var VERSION = "0.16.6";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -3770,6 +3770,7 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
         let onElement = null;
         const core = gated ? backend : null;
         let target = null, before = 0, lastElement = false, elementLines = 0;
+        let scanSaid = "";
         const notes = /* @__PURE__ */ new Map();
         const note = (n, t) => {
           const l = notes.get(n) ?? [];
@@ -3779,6 +3780,7 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
         const take = (t, n, read) => {
           if (!target || target.id !== t.id || target.app !== t.app) note(n, `${target ? "the script's window is now" : "the script's window:"} ${called(t)}${read ? ` (read ${read})` : ""}`);
           if (target && target.id !== t.id) onElement = null;
+          if (target && (target.id !== t.id || target.app !== t.app)) scanSaid = "";
           target = t;
         };
         const scanned = async () => {
@@ -3848,6 +3850,10 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
                 kind = /^(screenshot|shot|zoom|wait)$/.test(action) || action === "menu" && !backend.menuInvoke || action === "shortcut" && !backend.shortcutSet ? "read" : action === "scan" ? "scan" : action === "focus_window" || action === "launch" ? "name" : action === "press" || action === "set_value" || action === "left_click" && args.ref && !args.coordinate || action === "type" && (args.ref || args._hit) ? "element" : "front";
                 if (args.ref && !target && ensureScan()) take(await scanned(), step.n);
                 const t2 = target;
+                const named = args._named;
+                delete args._named;
+                if (!t2 && named && !args.ref) throw new CoreRefusal("no_target: the line names an application (or a window) and the script has no window yet: scan app=\u2026 first; nothing was sent", "no_target");
+                if (t2 && named?.app && !args.ref && ![t2.app, scanSaid].some((n) => n.toLowerCase() === named.app.toLowerCase())) throw new CoreRefusal(`no_target: the line names the application ${JSON.stringify(named.app.slice(0, 40))} and the script's window is ${called(t2)}: scan that application first (scan app=\u2026); nothing was sent`, "no_target");
                 if (t2 && (kind === "element" || kind === "front")) {
                   if (args.ref) {
                     const sc = ensureScan();
@@ -3907,8 +3913,10 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
                 throw new CoreRefusal(`no_element_return: the Return key could not be addressed to ${el.r.replace(/^AX/, "")} ${JSON.stringify((el.t || el.d || "").slice(0, 80))}; ${unread ? "the text was sent to the element but reading it back did not show it (scan and check)" : "the text was entered"}, Return was not sent`, "no_element_return");
               }
               if (core) {
-                if (action === "scan" && (target || args.app || args.window !== void 0)) take(await scanned(), step.n, callerScan?.where);
-                else if (action === "focus_window") {
+                if (action === "scan" && (target || args.app || args.window !== void 0)) {
+                  take(await scanned(), step.n, callerScan?.where);
+                  if (typeof args.app === "string" && args.app) scanSaid = args.app;
+                } else if (action === "focus_window") {
                   const f = core.lastFocused();
                   if (f) take(f, step.n);
                 } else if (action === "launch") take({ id: null, app: String(args.app), pid: null, title: "" }, step.n);
@@ -4476,4 +4484,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-4SOPVJ4V.js.map
+//# sourceMappingURL=chunk-O3LON7GO.js.map

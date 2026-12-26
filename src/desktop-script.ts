@@ -190,12 +190,32 @@ export function parseCond(rest: string, line: number): Cond {
   }
   throw new Error(`line ${line}: unknown condition "${kind}" (front, title, window, no_window, element, enabled, changed)`);
 }
-const targetOf = (words: string[], line: number, what: string): { ref?: string; role?: string; label?: string } => {
+/** native core: the application / window a label line says. They choose no window: the line is looked up in the script's window (the host stops it when app= names another application) */
+export type Named = { app?: string; window?: string };
+const namedOf = (kv: Record<string, string>): { named?: Named } => (kv.app || kv.window ? { named: { ...(kv.app ? { app: kv.app } : {}), ...(kv.window ? { window: kv.window } : {}) } } : {});
+/** the words of a label line. native core: `{"label", app="…", window=…}` is the same line as `"label" app=… window=…` (without this the whole `{label,` was searched for as the label) */
+const labelWords = (rest: string, line: number, what: string, core?: boolean): string[] => {
+  if (!core || !/^\{\s*"/.test(rest)) return tokens(rest);
+  const bad = () => new Error(`line ${line}: ${what} {"LABEL", app="…", window=…, role=…}: one quoted label first, then only these, and a closing brace`);
+  const body = rest.trimEnd(); if (!body.endsWith('}')) throw bad();
+  let plain = '', quoted = false;   // a comma outside quotes only separates
+  for (let i = 1; i < body.length - 1; i++) {
+    const c = body[i];
+    if (quoted && c === '\\') { plain += c + (body[++i] ?? ''); continue; }
+    if (c === '"') quoted = !quoted;
+    plain += !quoted && c === ',' ? ' ' : c;
+  }
+  const [label, ...opts] = tokens(plain);
+  if (quoted || !label || opts.some(w => !/^(app|window|role)=./.test(w))) throw bad();
+  const role = opts.find(w => w.startsWith('role='))?.slice(5);
+  return [...(role ? [role] : []), label, ...opts.filter(w => !w.startsWith('role='))];
+};
+const targetOf = (words: string[], line: number, what: string, core?: boolean): { ref?: string; role?: string; label?: string; named?: Named } => {
   const { kv } = optsOf(words); const rest = words.filter(w => !/^[a-z_]+=/.test(w));
   if (kv.ref) return { ref: kv.ref };
   if (rest.length === 1 && /^[egw]\d+$/.test(rest[0])) return { ref: rest[0] };
-  if (rest.length === 1) return { label: rest[0] };
-  if (rest.length >= 2) return { role: rest[0], label: rest.slice(1).join(' ') };
+  if (rest.length === 1) return { label: rest[0], ...(core ? namedOf(kv) : {}) };
+  if (rest.length >= 2) return { role: rest[0], label: rest.slice(1).join(' '), ...(core ? namedOf(kv) : {}) };
   throw new Error(`line ${line}: ${what} needs a ref (e12) or ROLE "LABEL"`);
 };
 /** Parse ONE already-substituted line into a step (null for blank/comment). */
@@ -231,7 +251,7 @@ export function parseLine(raw: string, line: number, opts: { /** native core bac
     case 'insert': {
       if (!opts.core) break;   // an unknown command everywhere else
       const sep = rest.indexOf(' -- '); if (sep < 0) throw new Error(`line ${line}: insert REF | ROLE "LABEL" -- TEXT`);
-      const t = targetOf(tokens(rest.slice(0, sep)), line, 'insert'); return A({ action: 'set_value', ...t, text: unquote(rest.slice(sep + 4)), insert: true }); }
+      const t = targetOf(labelWords(rest.slice(0, sep), line, 'insert', true), line, 'insert', true); return A({ action: 'set_value', ...t, text: unquote(rest.slice(sep + 4)), insert: true }); }
     case 'move': return A({ action: 'mouse_move', coordinate: XY(words[0], line) });
     case 'drag': return A({ action: 'left_click_drag', start_coordinate: XY(words[0], line), coordinate: XY(words[1], line) });
     case 'scroll': {
@@ -290,9 +310,9 @@ export function parseLine(raw: string, line: number, opts: { /** native core bac
       const filter: Record<string, unknown> = {}; if (kv.role) filter.role = kv.role; if (kv.text) filter.hasText = kv.text; if (flags.includes('interactive')) filter.interactive = true;
       return A({ action: 'scan', ...(kv.app ? { app: kv.app } : {}), ...(kv.window ? { window: kv.window } : {}), ...(Object.keys(filter).length ? { filter } : {}),
         ...(kv.limit ? { limit: Number(kv.limit) } : {}), ...(kv.depth ? { depth: Number(kv.depth) } : {}), ...(kv.max ? { max: Number(kv.max) } : {}) }); }
-    case 'press': return A({ action: 'press', ...targetOf(tokens(rest), line, 'press') });
+    case 'press': return A({ action: 'press', ...targetOf(labelWords(rest, line, 'press', opts.core), line, 'press', opts.core) });
     case 'set_value': { const sep = rest.indexOf(' -- '); if (sep < 0) throw new Error(`line ${line}: set_value REF | ROLE "LABEL" -- TEXT`);
-      const t = targetOf(tokens(rest.slice(0, sep)), line, 'set_value'); return A({ action: 'set_value', ...t, text: unquote(rest.slice(sep + 4)) }); }
+      const t = targetOf(labelWords(rest.slice(0, sep), line, 'set_value', opts.core), line, 'set_value', opts.core); return A({ action: 'set_value', ...t, text: unquote(rest.slice(sep + 4)) }); }
     case 'zoom': { const n = (words[0] ?? '').split(',').map(Number); if (n.length !== 4 || !n.every(Number.isFinite)) throw new Error(`line ${line}: zoom X1,Y1,X2,Y2`); return A({ action: 'zoom', region: n }); }
     case 'screenshot': return A({ action: 'screenshot' });
     case 'wait_window': { if (!words[0]) throw new Error(`line ${line}: wait_window needs a title pattern`); const t = Number(words.at(-1));

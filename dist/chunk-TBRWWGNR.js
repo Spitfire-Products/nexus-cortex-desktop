@@ -217,13 +217,34 @@ function parseCond(rest, line) {
   }
   throw new Error(`line ${line}: unknown condition "${kind}" (front, title, window, no_window, element, enabled, changed)`);
 }
-var targetOf = (words, line, what) => {
+var namedOf = (kv) => kv.app || kv.window ? { named: { ...kv.app ? { app: kv.app } : {}, ...kv.window ? { window: kv.window } : {} } } : {};
+var labelWords = (rest, line, what, core) => {
+  if (!core || !/^\{\s*"/.test(rest)) return tokens(rest);
+  const bad = () => new Error(`line ${line}: ${what} {"LABEL", app="\u2026", window=\u2026, role=\u2026}: one quoted label first, then only these, and a closing brace`);
+  const body = rest.trimEnd();
+  if (!body.endsWith("}")) throw bad();
+  let plain = "", quoted = false;
+  for (let i = 1; i < body.length - 1; i++) {
+    const c = body[i];
+    if (quoted && c === "\\") {
+      plain += c + (body[++i] ?? "");
+      continue;
+    }
+    if (c === '"') quoted = !quoted;
+    plain += !quoted && c === "," ? " " : c;
+  }
+  const [label, ...opts] = tokens(plain);
+  if (quoted || !label || opts.some((w) => !/^(app|window|role)=./.test(w))) throw bad();
+  const role = opts.find((w) => w.startsWith("role="))?.slice(5);
+  return [...role ? [role] : [], label, ...opts.filter((w) => !w.startsWith("role="))];
+};
+var targetOf = (words, line, what, core) => {
   const { kv } = optsOf(words);
   const rest = words.filter((w) => !/^[a-z_]+=/.test(w));
   if (kv.ref) return { ref: kv.ref };
   if (rest.length === 1 && /^[egw]\d+$/.test(rest[0])) return { ref: rest[0] };
-  if (rest.length === 1) return { label: rest[0] };
-  if (rest.length >= 2) return { role: rest[0], label: rest.slice(1).join(" ") };
+  if (rest.length === 1) return { label: rest[0], ...core ? namedOf(kv) : {} };
+  if (rest.length >= 2) return { role: rest[0], label: rest.slice(1).join(" "), ...core ? namedOf(kv) : {} };
   throw new Error(`line ${line}: ${what} needs a ref (e12) or ROLE "LABEL"`);
 };
 function parseLine(raw, line, opts = {}) {
@@ -276,7 +297,7 @@ function parseLine(raw, line, opts = {}) {
       if (!opts.core) break;
       const sep = rest.indexOf(" -- ");
       if (sep < 0) throw new Error(`line ${line}: insert REF | ROLE "LABEL" -- TEXT`);
-      const t = targetOf(tokens(rest.slice(0, sep)), line, "insert");
+      const t = targetOf(labelWords(rest.slice(0, sep), line, "insert", true), line, "insert", true);
       return A({ action: "set_value", ...t, text: unquote(rest.slice(sep + 4)), insert: true });
     }
     case "move":
@@ -385,11 +406,11 @@ function parseLine(raw, line, opts = {}) {
       });
     }
     case "press":
-      return A({ action: "press", ...targetOf(tokens(rest), line, "press") });
+      return A({ action: "press", ...targetOf(labelWords(rest, line, "press", opts.core), line, "press", opts.core) });
     case "set_value": {
       const sep = rest.indexOf(" -- ");
       if (sep < 0) throw new Error(`line ${line}: set_value REF | ROLE "LABEL" -- TEXT`);
-      const t = targetOf(tokens(rest.slice(0, sep)), line, "set_value");
+      const t = targetOf(labelWords(rest.slice(0, sep), line, "set_value", opts.core), line, "set_value", opts.core);
       return A({ action: "set_value", ...t, text: unquote(rest.slice(sep + 4)) });
     }
     case "zoom": {
@@ -646,4 +667,4 @@ export {
   validateScript,
   formatValidateReport
 };
-//# sourceMappingURL=chunk-Z3QIS36H.js.map
+//# sourceMappingURL=chunk-TBRWWGNR.js.map

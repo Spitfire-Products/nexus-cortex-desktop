@@ -8,7 +8,7 @@ import {
   runDoctor,
   runPermissionsCli,
   runSetupPermissions
-} from "./chunk-H6Z7BJGN.js";
+} from "./chunk-X6RXNBEJ.js";
 import {
   VERBS,
   VERB_BY_NAME,
@@ -23,7 +23,7 @@ import {
   verbsEnabled,
   webKeyToCombo,
   wheelNotches
-} from "./chunk-MWX74HFS.js";
+} from "./chunk-TB4EKKMB.js";
 import {
   AX_INTERACTIVE,
   DESKTOP_PARAMS,
@@ -58,7 +58,7 @@ import {
   x11TypeDelay,
   xdoKey,
   xwdHash
-} from "./chunk-4SOPVJ4V.js";
+} from "./chunk-O3LON7GO.js";
 import "./chunk-EKAEAZ3H.js";
 import "./chunk-B5QQ3GKT.js";
 import "./chunk-TPKVEEDG.js";
@@ -149,9 +149,9 @@ import {
   windowsRefusalText,
   writeRecord
 } from "./chunk-S6BBHKYN.js";
-import "./chunk-SEFIV3RA.js";
-import "./chunk-TK6Q77J4.js";
-import "./chunk-Z3QIS36H.js";
+import "./chunk-IRGZGGRH.js";
+import "./chunk-SURP2UPJ.js";
+import "./chunk-TBRWWGNR.js";
 import "./chunk-DAFMYE6V.js";
 import {
   AxWindowsError,

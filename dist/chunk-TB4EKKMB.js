@@ -9,7 +9,7 @@ import {
 } from "./chunk-UY2DYNLJ.js";
 import {
   HOTKEYS
-} from "./chunk-Z3QIS36H.js";
+} from "./chunk-TBRWWGNR.js";
 import {
   own
 } from "./chunk-DAFMYE6V.js";
@@ -955,4 +955,4 @@ export {
   verbsEnabled,
   registerVerbTools
 };
-//# sourceMappingURL=chunk-MWX74HFS.js.map
+//# sourceMappingURL=chunk-TB4EKKMB.js.map

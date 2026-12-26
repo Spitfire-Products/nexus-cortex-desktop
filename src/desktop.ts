@@ -33,7 +33,7 @@ import { own } from './own.js';
 import { closest, hotkeyFor, hotkeyCatalog, comboToKeyEquivalent, keyEquivalentTitle, parseKeyEquivalents, parseLine, substitute, MACRO_NAME, type HotkeyPlatform, validateScript, formatValidateReport, parseMenuList } from './desktop-script.js';
 
 type Mode = 'virtual' | 'real';
-const VERSION = '0.16.5';
+const VERSION = '0.16.6';
 /** The version of the code in THIS process (0.12.2: exported for the `--version` flag and tests). */
 export const DESKTOP_VERSION = VERSION;
 /** 0.12.2: the version in the package.json on disk next to the running code, re-read at every call (null = unreadable). A long-lived MCP server keeps
@@ -2437,12 +2437,14 @@ export function createDesktop(o: DesktopOptions) {
         // front" is sent only after the window was made the front one and the core's answer says so. Only another scan, `focus` or `launch` names a new one.
         const core = gated ? backend as NativeCoreBackend : null;
         let target: ScriptWindow | null = null, before = 0, lastElement = false, elementLines = 0;
+        let scanSaid = '';   // the app= of the scan line that gave the script its window
         const notes = new Map<number, string[]>();   // step number → what its result line says about the window
         const note = (n: number, t: string) => { const l = notes.get(n) ?? []; if (!l.includes(t)) notes.set(n, [...l, t]); };
         const called = (t: ScriptWindow) => `${t.app.slice(0, 40)}${t.title ? ` ${JSON.stringify(t.title.replace(/[\u0000-\u001f]+/g, ' ').slice(0, 60))}` : ''}`;
         const take = (t: ScriptWindow, n: number, read?: string) => {
           if (!target || target.id !== t.id || target.app !== t.app) note(n, `${target ? "the script's window is now" : "the script's window:"} ${called(t)}${read ? ` (read ${read})` : ''}`);
           if (target && target.id !== t.id) onElement = null;   // another window: the earlier ref is no longer what a bare `type` follows
+          if (target && (target.id !== t.id || target.app !== t.app)) scanSaid = '';
           target = t;
         };
         /** the window of the last scan: its refs are refs to that window */
@@ -2500,6 +2502,11 @@ export function createDesktop(o: DesktopOptions) {
                   : action === 'press' || action === 'set_value' || (action === 'left_click' && args.ref && !args.coordinate) || (action === 'type' && (args.ref || args._hit)) ? 'element' : 'front';
                 if (args.ref && !target && ensureScan()) take(await scanned(), step.n);
                 const t = target as ScriptWindow | null;
+                // a label line's own app= / window= choose no window. Before the script has one, such a line is refused (nothing is looked up, brought forward or sent); afterwards an app= that is neither the
+                // window's application name nor the app= of the script's own scan stops the line
+                const named = args._named as { app?: string; window?: string } | undefined; delete args._named;
+                if (!t && named && !args.ref) throw new CoreRefusal('no_target: the line names an application (or a window) and the script has no window yet: scan app=… first; nothing was sent', 'no_target');
+                if (t && named?.app && !args.ref && ![t.app, scanSaid].some(n => n.toLowerCase() === named.app!.toLowerCase())) throw new CoreRefusal(`no_target: the line names the application ${JSON.stringify(named.app.slice(0, 40))} and the script's window is ${called(t)}: scan that application first (scan app=…); nothing was sent`, 'no_target');
                 if (t && (kind === 'element' || kind === 'front')) {
                   if (args.ref) {
                     const sc = ensureScan();
@@ -2549,7 +2556,7 @@ export function createDesktop(o: DesktopOptions) {
                 throw new CoreRefusal(`no_element_return: the Return key could not be addressed to ${el.r.replace(/^AX/, '')} ${JSON.stringify((el.t || el.d || '').slice(0, 80))}; ${unread ? 'the text was sent to the element but reading it back did not show it (scan and check)' : 'the text was entered'}, Return was not sent`, 'no_element_return');
               }
               if (core) {
-                if (action === 'scan' && (target || args.app || args.window !== undefined)) take(await scanned(), step.n, callerScan?.where);
+                if (action === 'scan' && (target || args.app || args.window !== undefined)) { take(await scanned(), step.n, callerScan?.where); if (typeof args.app === 'string' && args.app) scanSaid = args.app; }
                 else if (action === 'focus_window') { const f = core.lastFocused(); if (f) take(f, step.n); }
                 else if (action === 'launch') take({ id: null, app: String(args.app), pid: null, title: '' }, step.n);
                 else if (!target && (kind === 'front' || kind === 'element')) before++;
