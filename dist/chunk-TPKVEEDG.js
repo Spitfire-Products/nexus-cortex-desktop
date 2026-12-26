@@ -23,7 +23,7 @@ import {
   toDeskWin,
   toStackWin,
   windowsText
-} from "./chunk-WTK7KVXL.js";
+} from "./chunk-CWADG6CW.js";
 
 // src/backends/native-core.ts
 import fs from "node:fs";
@@ -341,6 +341,7 @@ var NativeCoreClient = class {
   }
 };
 var versionRefusal = (v) => new CoreRefusal(`the desktop core speaks protocol version ${/^\d{1,6}$/.test(String(v)) || v === void 0 ? String(v) : "unknown"}; this package speaks version ${NATIVE_CORE_PROTOCOL_VERSION}. Nothing else was sent: update the core or the package.`, "version");
+var SHEET_ASK_MS = 300;
 var CORE_STALE_REF = "stale: that element is not from the current scan of the desktop core; scan again. Nothing was sent.";
 function nativeCoreBackend(apps, o = {}) {
   const env = o.env ?? process.env;
@@ -376,6 +377,28 @@ function nativeCoreBackend(apps, o = {}) {
       if (e instanceof CoreRefusal && e.code === "not_front" && !e.message.startsWith(`not_front: ${CORE_UNKNOWN_OUTCOME}`)) throw new CoreRefusal(`not_front: the window (${whichOf(asTarget(w))}) was not brought to the front; nothing was sent`, "not_front");
       throw e;
     }
+  };
+  const mainRoster = async () => {
+    try {
+      return checkRoster((await client.call("roster", { main: true }, { what: "the window list" })).result);
+    } catch (e) {
+      if (e instanceof CoreRefusal && ["stopped", "revoked", "expired", "bad_token"].includes(e.code)) throw e;
+      return null;
+    }
+  };
+  const askForSheet = async (t, found, ask) => {
+    ask.asked = true;
+    const ms = Math.min(cfg.timeoutMs, SHEET_ASK_MS), t0 = Date.now();
+    let m;
+    try {
+      m = checkRoster((await client.call("roster", { main: true }, { what: "the window list", timeoutMs: ms })).result);
+    } catch (e) {
+      if (e instanceof CoreRefusal && TOKEN_ENDED.includes(e.code)) throw e;
+      ask.unanswered = Date.now() - t0 >= ms - 20;
+      return;
+    }
+    const f = front(m);
+    if (f && !f.own && f.id !== found && f.sheet_of === found && f.app === t.app && (f.pid ?? null) === t.pid && m.windows.some((w) => w.id === found && !w.own)) ask.id = f.id;
   };
   const findWindow = (r, target, title) => {
     const t = target.toLowerCase(), has = (w) => !title || (w.title ?? "").toLowerCase().includes(title.toLowerCase());
@@ -506,7 +529,7 @@ function nativeCoreBackend(apps, o = {}) {
     async holdWindow(t, h = {}) {
       const tail = h.partial ? "the rest of this line was not sent" : "nothing was sent";
       const which = whichOf(t);
-      const no = (code) => new CoreRefusal(`${code}: the script's window (${which}) is not in front and could not be brought there; ${tail}`, code);
+      const no = (code) => new CoreRefusal(`${code}: the script's window (${which}) is not in front and could not be brought there; ${tail}`, code, h.keys?.unanswered ? { unanswered: true } : void 0);
       const same = (w2) => isTarget(w2, t);
       let r = await roster();
       let w;
@@ -523,8 +546,10 @@ function nativeCoreBackend(apps, o = {}) {
       if (!w) throw t.id !== null || h.bring === false ? gone(t, tail) : no("no_target");
       const found = w.id, now = t.id !== null ? t : asTarget(w);
       if (h.bring === false) return { w: now, brought: false };
-      let brought = false;
-      if (r.front !== found) {
+      let brought = false, sheet = false, focused = false;
+      const ask = h.keys, first = r.front;
+      const inFront = () => r.front === found || (sheet = !!ask?.id && r.front === ask.id);
+      if (!inFront()) {
         let code = "not_front";
         try {
           await act("windowAction", { action: "focus", windowId: found });
@@ -537,10 +562,19 @@ function nativeCoreBackend(apps, o = {}) {
         }
         for (let i = 0; ; i++) {
           r = await roster();
-          if (r.front === found || i >= 3 || code !== "not_front") break;
+          if (inFront() || i >= 3 || code !== "not_front") break;
           await new Promise((res) => setTimeout(res, 150));
         }
-        if (r.front !== found) throw r.windows.some((x) => x.id === found && !x.own) ? no(code) : gone(now, tail);
+        const f = front(r);
+        if (r.front !== found && !sheet && ask && !ask.asked && t.id !== null && f && !f.own && appName(f.app) === appName(t.app) && (f.pid ?? null) === t.pid && r.windows.some((x) => x.id === found && !x.own)) {
+          await askForSheet(now, found, ask);
+          inFront();
+        }
+        if (sheet && first === ask.id) {
+          focused = brought;
+          brought = false;
+        }
+        if (r.front !== found && !sheet) throw r.windows.some((x) => x.id === found && !x.own) ? no(code) : gone(now, tail);
       }
       const at = r.windows.findIndex((x) => x.id === found && !x.own);
       if (at < 0) throw gone(now, tail);
@@ -550,7 +584,14 @@ function nativeCoreBackend(apps, o = {}) {
         const why = !holds(w) ? "outside" : r.windows.some((x, i) => !x.own && !x.minimized && (i < at || x.layer > w.layer) && (x.app !== w.app || x.pid !== w.pid) && holds(x)) ? "covered" : "";
         if (why) throw new CoreRefusal(`${why === "covered" ? "covered" : "no_target"}: that point is ${why === "covered" ? "under another application's window, not in" : "outside"} the script's window (${which}); ${tail}`, why === "covered" ? "covered" : "no_target");
       }
-      return { w: now, brought };
+      return { w: now, brought, ...sheet ? { sheet } : {}, ...focused ? { focused } : {} };
+    },
+    async closed(t) {
+      try {
+        return !(await roster()).windows.some((w) => !w.own && w.id === t.id && w.app === t.app);
+      } catch {
+        return false;
+      }
     },
     async close() {
       client.close();
@@ -592,14 +633,6 @@ function nativeCoreBackend(apps, o = {}) {
       const pass = q.how ? `pass ${another(q, "N")}, N = ${range}` : `pass window: ${range}`;
       const tail = q.how ? `Nothing was scanned: pass ${another(q, "<number>")}` : `Nothing was ${q.focus ? "focused" : "scanned"}: keep the same app and pass window: <number>`;
       return new CoreRefusal(`${lead}${ws.length} window${ws.length === 1 ? " matches" : "s match"}: ${rows.join(", ")}${rest ? `, and ${rest} more: name a title` : ""} (${pass}). ${tail}`, "ambiguous_window");
-    };
-    const mainRoster = async () => {
-      try {
-        return checkRoster((await client.call("roster", { main: true }, { what: "the window list" })).result);
-      } catch (e) {
-        if (e instanceof CoreRefusal && ["stopped", "revoked", "expired", "bad_token"].includes(e.code)) throw e;
-        return null;
-      }
     };
     const pickWindow = async (q, prior) => {
       const given = q.window ?? "";
@@ -653,6 +686,8 @@ function nativeCoreBackend(apps, o = {}) {
       };
       if (!list) {
         if (!a) throw new Error(`no window list is held for this request (window: <number> picks from the list a scan returned): scan with app (or a window title) first. Nothing was ${q.focus ? "focused" : "scanned"}.`);
+        const only = matching(r, a, "");
+        if (n === 1 && only.length === 1) return { w: only[0] };
         throw again(`no window list is held for ${JSON.stringify((q.app ?? a).slice(0, 40))}: here it is. `);
       }
       const entry = list.entries[n - 1];
@@ -760,7 +795,8 @@ export {
   readCoreToken,
   unreadableAnswer,
   NativeCoreClient,
+  SHEET_ASK_MS,
   CORE_STALE_REF,
   nativeCoreBackend
 };
-//# sourceMappingURL=chunk-UZLCLGZU.js.map
+//# sourceMappingURL=chunk-TPKVEEDG.js.map

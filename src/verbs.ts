@@ -336,6 +336,8 @@ export function createVerbs(host: VerbHost, opts: VerbsOptions = {}) {
     const has = (k: string) => k in declaredArgs(verb);   // a key the verb does not declare is never read (the note "is not a <verb> argument and was ignored" is then true)
     const addr = has('ref') && typeof a.ref === 'string' && a.ref ? a.ref.trim() : has('selector') && typeof a.selector === 'string' && a.selector ? a.selector.trim() : '';
     if (addr) {
+      // native core: after a read the tool made for itself (a wait, a text or label look-up) the addresses of the last scan are stale, as on the desktop tool
+      if (/native core/.test(bname())) await h(verb, { action: 'verb_gate', _held: addr });
       const m = loadMemo();
       if (!m) throw new VerbError(`no scan yet, so ${addr} is not known: run scan first (addresses come from the most recent scan)`);
       const row = m.rows.find(r => r.ref === addr);

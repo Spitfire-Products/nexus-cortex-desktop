@@ -276,6 +276,7 @@ function coreAxEl(row, path) {
   return {
     p: path,
     ...row.ref ? { ref: String(row.ref) } : {},
+    ...row.id ? { cid: String(row.id) } : {},
     r: role,
     ...secure ? { sr: "SecureTextField" } : {},
     t: String(row.name ?? ""),
@@ -451,4 +452,4 @@ export {
   pngFromBgrx,
   NATIVE_CORE_CAPABILITIES
 };
-//# sourceMappingURL=chunk-WTK7KVXL.js.map
+//# sourceMappingURL=chunk-CWADG6CW.js.map

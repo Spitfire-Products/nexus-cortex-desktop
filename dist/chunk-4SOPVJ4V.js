@@ -5,14 +5,14 @@ import {
   CORE_STALE_REF,
   nativeCoreBackend,
   nativeCoreLever
-} from "./chunk-UZLCLGZU.js";
+} from "./chunk-TPKVEEDG.js";
 import {
   CORE_REASONS,
   CORE_UNKNOWN_OUTCOME,
   CoreRefusal,
   coreKeys,
   isPrintableKey
-} from "./chunk-WTK7KVXL.js";
+} from "./chunk-CWADG6CW.js";
 import {
   RunawayGuard,
   appendLedger,
@@ -53,7 +53,7 @@ import {
   diffState,
   isDialogWin,
   mergeLight
-} from "./chunk-65ZU5E34.js";
+} from "./chunk-DGRYNB6P.js";
 import {
   AX,
   SETUP_COMMAND,
@@ -234,7 +234,7 @@ async function runShortcuts(exec, op, name, input, opts = {}) {
 }
 
 // src/desktop.ts
-var VERSION = "0.16.4";
+var VERSION = "0.16.5";
 var DESKTOP_VERSION = VERSION;
 function readInstalledVersion(file) {
   try {
@@ -1699,6 +1699,7 @@ ${still.size} still open (a save sheet may need a person): ${failed.join("; ") |
   let callerScan = null;
   let reads = 0, lastReadApp = "", lastReadWhere = "";
   let callerRead = 0;
+  let newest = null, privateAt = 0, verbsAt = 0;
   const axScanFile = path2.join(o.home, "last-ax-scan.json"), guestScanFile = path2.join(o.home, "last-guest-scan.json");
   const persist = (file, v) => {
     try {
@@ -2993,37 +2994,61 @@ ${v.line}` : ""}`;
   async function findElement(c, at = {}) {
     if (!backend.axScan) throw new Error(AX_ONLY);
     const want = c.label.toLowerCase(), role = c.role?.toLowerCase().replace(/^ax/, "");
+    let cut = "";
     const read = async (q2, where, sheetOf) => {
-      reads++;
-      const tree = await backend.axScan({ ...q2, max: 250, depth: 12, budget_ms: 6e3 });
+      privateAt = ++reads;
+      let tree = await backend.axScan({ ...q2, max: 250, depth: 12, budget_ms: 6e3 });
+      if (gated && tree.truncated) {
+        privateAt = ++reads;
+        tree = { ...tree, ...await backend.axScan({ ...tree.coreId ? { id: tree.coreId } : q2, max: 2e3, depth: 12, budget_ms: 6e3 }) };
+        if (tree.truncated || tree.els.length >= 2e3) cut = `the element tree of the window ${JSON.stringify(String(tree.window).replace(/[\u0000-\u001f]+/g, " ").slice(0, 60))} of ${JSON.stringify(tree.app.slice(0, 40))} was cut at ${tree.els.length} rows`;
+      }
       const mine = { ...tree, ...where ? { where } : {}, ...sheetOf ? { sheetOf } : {}, by: "private" };
       lastReadApp = tree.app;
       lastReadWhere = mine.where ?? "";
+      newest = mine;
       if (!gated) {
         callerScan = { ...tree, at: Date.now() };
         persist(axScanFile, callerScan);
       }
       return mine;
     };
+    const sheetPart = (els) => {
+      const heads = els.flatMap((el, i) => el.r === "Sheet" ? [i] : []);
+      if (heads.length !== 1) return null;
+      const h = heads[0], s = els[h];
+      const under = s.cid ? els.flatMap((el, i) => el.cid?.startsWith(`${s.cid}.`) ? [i] : []) : [];
+      const part = /* @__PURE__ */ new Set([h, ...under]);
+      return under.length && part.size < els.length ? part : null;
+    };
     const search = (tree) => {
       const cand = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().replace(/ax/g, "").includes(role) : true) && (el.w > 0 || el.h > 0 || !role));
       const text = (el) => [el.t, el.d].map((x) => (x ?? "").toLowerCase());
-      const whole = cand.find(({ el }) => text(el).includes(want)), hit = whole ?? cand.find(({ el }) => text(el).some((x) => x && x.includes(want)));
-      return hit ? { ref: refOf(hit.el, hit.i), el: hit.el, read: tree, exact: !!whole } : null;
+      const part = gated ? sheetPart(tree.els) : null;
+      const rows = part ? [...cand.filter((x) => part.has(x.i)), ...cand.filter((x) => !part.has(x.i))] : cand;
+      const whole = rows.find(({ el }) => text(el).includes(want)), hit = whole ?? rows.find(({ el }) => text(el).some((x) => x && x.includes(want)));
+      if (!hit) return null;
+      const of2 = () => `the window ${JSON.stringify(String(tree.window).replace(/[\u0000-\u001f]+/g, " ").slice(0, 60))} of ${JSON.stringify(String(tree.app).slice(0, 40))}`;
+      const where = part?.has(hit.i) && !tree.sheetOf ? `the sheet of ${tree.where?.replace(", under its sheet", "") ?? of2()}` : null;
+      return { ref: refOf(hit.el, hit.i), el: hit.el, read: where ? { ...tree, where, sheetOf: tree.coreId ?? "its window" } : tree, exact: !!whole };
     };
     const pair = gated ? await backend.sheetFor?.(at) ?? null : null;
+    const or = (hit) => {
+      if (cut && !hit?.exact) throw new Error(`${cut}: no row that was read has exactly that label, and no further row was read; nothing was sent`);
+      return hit;
+    };
     if (!pair) {
       const tree = await read(at);
       if (at.app && !tree.app.toLowerCase().includes(at.app.toLowerCase())) throw new Error(`the scan asked for ${JSON.stringify(at.app.slice(0, 40))} answered with a window of ${JSON.stringify(tree.app.slice(0, 40))}: nothing was sent`);
-      return search(tree);
+      return or(search(tree));
     }
     const of = `the window ${JSON.stringify(pair.under.title.replace(/[\u0000-\u001f]+/g, " ").slice(0, 60))} of ${JSON.stringify(pair.under.app.slice(0, 40))}`;
     const inSheet = () => read({ id: pair.sheet.id }, `the sheet of ${of}`, pair.under.id);
     const first = search(await inSheet());
     if (first?.exact) return first;
     const second = search(await read({ id: pair.under.id }, `${of}, under its sheet`));
-    if (second && (second.exact || !first)) return second;
-    return first ? search(await inSheet()) : null;
+    if (second && (second.exact || !first)) return or(second);
+    return or(first ? search(await inSheet()) : null);
   }
   async function lookUp(a) {
     const sw = a._target;
@@ -3041,6 +3066,18 @@ ${v.line}` : ""}`;
   const takesText = (el) => /^(AX)?(TextField|TextArea|SearchField|SecureTextField|ComboBox)$/.test(el.r) || /SecureTextField|SearchField/.test(el.sr ?? "") || !!el.st?.includes("editable");
   const handleOf = (found, ref) => found ? { el: found.el, read: found.read } : { el: refEl(String(ref ?? "")), read: callerScan };
   const roleAndName = (el) => `${el.r.replace(/^AX/, "")} ${JSON.stringify((el.t || el.d || "").slice(0, 80))}`;
+  async function pressElement(a, el, read) {
+    const sw = a._target;
+    const win = !gated ? null : sw?.id ? { id: sw.id, app: sw.app } : read.coreId ? { id: read.coreId, app: read.app } : null;
+    const gone = async () => !!win && backend.closed(win);
+    try {
+      const r = await backend.axAct({ app: read.app, window: read.window, path: el.p, act: "press" });
+      return { r, closed: r.ok !== false && await gone() };
+    } catch (e) {
+      if (!(e instanceof CoreRefusal && /^[a-z0-9_]+: the outcome is UNKNOWN/.test(e.message) && await gone())) throw e;
+      return { r: { ...el, ok: true, note: "element action" }, closed: true };
+    }
+  }
   async function writeElement(a) {
     const text = (t) => ({ type: "text", text: t });
     if (!backend.axAct) throw new Error(AX_ONLY);
@@ -3321,17 +3358,19 @@ ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w >
       case "grab": {
         if (!backend.axAct) throw new Error(AX_ONLY);
         let el;
+        const point2 = gated && !a.ref && !!a.coordinate && reads !== callerRead ? newest : null;
         if (a.ref) el = refEl(a.ref);
         else if (a.coordinate) {
-          if (!ensureScan()) throw new Error("grab by coordinate needs a scan first (it picks the smallest scanned element containing the point)");
+          if (!point2 && !ensureScan()) throw new Error("grab by coordinate needs a scan first (it picks the smallest scanned element containing the point)");
           const pt = toScreen(a.coordinate, g);
-          el = callerScan.els.filter((e) => e.w > 0 && e.h > 0 && pt.x >= e.x && pt.x <= e.x + e.w && pt.y >= e.y && pt.y <= e.y + e.h).sort((x, y) => x.w * x.h - y.w * y.h)[0];
+          el = (point2 ?? callerScan).els.filter((e) => e.w > 0 && e.h > 0 && pt.x >= e.x && pt.x <= e.x + e.w && pt.y >= e.y && pt.y <= e.y + e.h).sort((x, y) => x.w * x.h - y.w * y.h)[0];
           if (!el) throw new Error(`no scanned element contains [${a.coordinate}]`);
         } else throw new Error("grab needs ref (from scan) or coordinate");
-        const live = await backend.axAct({ app: callerScan.app, window: callerScan.window, path: el.p, act: "get" });
-        const i = callerScan.els.indexOf(el);
+        const from = point2 ?? callerScan;
+        const live = await backend.axAct({ app: from.app, window: from.window, path: el.p, act: "get" });
+        const i = from.els.indexOf(el);
         return { content: [text(JSON.stringify({
-          ref: refOf(el, i),
+          ref: point2 ? void 0 : refOf(el, i),
           role: live.r,
           subrole: live.sr || void 0,
           title: live.t,
@@ -3347,7 +3386,9 @@ ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w >
           size_px: [Math.round(live.w / g.f), Math.round(live.h / g.f)]
         }, null, 1))] };
       }
+      // native core, `_held` (the verbs surface asks before it uses an address of its last scan): after a read the tool made for itself since that scan, the address is stale
       case "verb_gate":
+        if (gated && a._held && privateAt > verbsAt) throw new CoreRefusal(CORE_STALE_REF, "stale");
         return { content: [text("ok")] };
       case "verb_refuse": {
         const why = String(a.reason ?? "refused");
@@ -3383,14 +3424,15 @@ ${el.v}`.toLowerCase().includes(q2) : true) && (a.include_hidden ? true : el.w >
         const role = f.role ? String(f.role).toLowerCase().replace(/^ax/, "") : null;
         if (backend.axScan) {
           const ownScan = !(gated && a._private === true);
-          if (!ownScan) reads++;
+          if (!ownScan) privateAt = ++reads;
           const ts2 = Date.now();
           const tree = await backend.axScan({ app: a.app, window: a.window, ...a._how ? { how: a._how } : {}, max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
           if (ownScan) {
             callerScan = { ...tree, at: Date.now() };
             persist(axScanFile, callerScan);
             callerRead = ++reads;
-          }
+            verbsAt = reads;
+          } else newest = { ...tree, by: "private" };
           lastReadApp = tree.app;
           const rows2 = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (f.interactive ? interactive(el) : true) && (role ? `${el.r} ${el.sr ?? ""}`.toLowerCase().includes(role) : true) && (q2 ? `${el.t}
 ${el.d}
@@ -3528,8 +3570,9 @@ ${hotkeyCatalog(platformOf(a))}`)] };
         if (target && !target.e) throw new CoreRefusal("disabled: the element is disabled; scan again or choose another", "disabled");
         const named = target ? `${a.action} on ${target.r.replace(/^AX/, "")} ${JSON.stringify((target.t || target.d || "").slice(0, 80))} [${a.ref}]` : "";
         if (target && a._in_script && a.action === "left_click" && backend.axAct) {
-          const r = await backend.axAct({ app: callerScan.app, window: callerScan.window, path: target.p, act: "press" });
-          return { ...await after(`${named} via ${r.note}`), byRef: String(a.ref), elementAct: true };
+          const { r, closed } = await pressElement(a, target, callerScan);
+          const gone = closed ? `pressed ${roleAndName(target)}; its window closed` : "";
+          return { ...await after(gone || `${named} via ${r.note}`), byRef: String(a.ref), elementAct: true, ...gone ? { closed: gone } : {} };
         }
         const p = a.coordinate ? toScreen(a.coordinate, g) : a.ref ? toScreen(centerPx(refEl(a.ref), g), g) : await backend.cursor();
         await backend.click(p, button, n);
@@ -3648,7 +3691,7 @@ ${hotkeyCatalog(platformOf(a))}`)] };
           if (!gated) a = { ...a, ref: found.ref };
         }
         const { el, read } = handleOf(found, a.ref);
-        const r = await backend.axAct({ app: read.app, window: read.window, path: el.p, act: "press" }).catch((e) => {
+        const { r, closed } = await pressElement(a, el, found?.read ?? callerScan).catch((e) => {
           throw naming(e, where);
         });
         const name = found && gated ? roleAndName(el) : String(a.ref);
@@ -3659,9 +3702,10 @@ ${hotkeyCatalog(platformOf(a))}`)] };
           await verifyAt(p, "press");
           return after(`pressed ${name} by clicking its center (${r.note})`);
         }
-        const pressed = await after(`pressed ${found && gated ? name : `${a.ref} (${el.r.replace(/^AX/, "")} ${JSON.stringify(el.t || el.d)})`} via ${gated ? r.note : "AXPress"}${where}`);
+        const gone = closed ? `pressed ${roleAndName(el)}; ${found?.read.sheetOf && found.read.sheetOf !== found.read.coreId ? "the sheet closed" : "its window closed"}` : "";
+        const pressed = await after(gone ? `${gone}${where}` : `pressed ${found && gated ? name : `${a.ref} (${el.r.replace(/^AX/, "")} ${JSON.stringify(el.t || el.d)})`} via ${gated ? r.note : "AXPress"}${where}`);
         const on = found ? { on: read } : {};
-        return gated && a._in_script ? { ...pressed, ...on, ...found ? { byHit: found } : { byRef: String(a.ref) }, elementAct: true } : { ...pressed, ...on };
+        return gated && a._in_script ? { ...pressed, ...on, ...found ? { byHit: found } : { byRef: String(a.ref) }, elementAct: true, ...gone ? { closed: gone } : {} } : { ...pressed, ...on };
       }
       case "set_value":
         return writeElement(a);
@@ -3762,13 +3806,20 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
           fromHeld = false;
           if (ensureScan()) take(await scanned(), n);
         };
-        const holder = (n) => async (point2, partial) => {
-          const h = await core.holdWindow(target, { point: point2, partial });
-          target = h.w;
-          if (h.brought) {
-            note(n, `brought ${called(h.w)} to the front first`);
-            audit({ action: "focus_window", via: "script", ms: 0, ok: true, ...coreFields(coreClient?.current()) });
-          }
+        const toSheet = [];
+        let noFrame = false;
+        const holder = (n, keyLine) => {
+          const keys = keyLine ? {} : void 0;
+          return async (point2, partial) => {
+            const h = await core.holdWindow(target, { point: point2, partial, keys }).catch((e) => {
+              if (e instanceof CoreRefusal && e.data?.unanswered) noFrame = true;
+              throw e;
+            });
+            target = h.w;
+            toSheet.push(!!h.sheet);
+            if (h.brought) note(n, `brought ${called(h.w)} to the front first`);
+            if (h.brought || h.focused) audit({ action: "focus_window", via: "script", ms: 0, ok: true, ...coreFields(coreClient?.current()) });
+          };
         };
         const io = {
           async act(step) {
@@ -3806,13 +3857,23 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
                     const w = (await core.holdWindow(t2, { bring: false })).w;
                     target = w;
                     extra = { _target: w, _element: true };
-                  } else extra = { _hold: holder(step.n), _focus_set: true };
+                  } else extra = { _hold: holder(step.n, action === "key" || action === "hotkey"), _focus_set: true };
                 } else if (t2 && kind === "scan" && !args.app && args.window === void 0 && !await core.frontIsOf(t2)) {
                   extra = t2.id ? { _window_id: t2.id } : { app: t2.app };
                 }
               }
               const stepArgs = { screenshot: false, ...fixedMode ? { settle_ms: 150 } : {}, _in_script: true, _focus_set: focusSet, ...a.expect_front ? { expect_front: a.expect_front } : {}, ...!fillZoom ? { _no_zoom: true } : {} };
-              const send = () => act({ ...stepArgs, ...args, ...extra });
+              toSheet.length = 0;
+              const sheetNote = (sent) => {
+                if (toSheet.includes(true)) note(step.n, `${!sent ? "the keys of this line were for" : toSheet.every(Boolean) ? "sent to" : "part of this line was sent to"} the sheet of ${called(target)}`);
+              };
+              const send = () => act({ ...stepArgs, ...args, ...extra }).then((r2) => {
+                sheetNote(true);
+                return r2;
+              }, (e) => {
+                sheetNote(false);
+                throw e;
+              });
               if (core && kind === "element") elementLines++;
               const retry = !!core && kind === "element" && elementLines === 1 && !!target;
               let r;
@@ -3834,7 +3895,10 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
               }
               if (!r.elementAct && (FOCUSING.test(action) || action === "key" && !keyNeedsGuard(args.text))) focusSet = true;
               if (r.isError) throw new Error(r.content?.[0]?.text ?? "failed");
-              if (r.byRef || r.byHit) {
+              if (r.closed) {
+                note(step.n, r.closed);
+                onElement = null;
+              } else if (r.byRef || r.byHit) {
                 if (action !== "type") onElement = { verb: step.display.split(" ")[0], what: r.byRef ?? roleAndName(r.byHit.el), ...r.byHit ? { hit: r.byHit } : { ref: r.byRef }, read: reads };
               } else if (/^(left_click|right_click|middle_click|double_click|triple_click|left_click_drag|focus_window|launch|fill_field)$/.test(action)) onElement = null;
               else if (onElement && /^(key|hotkey|menu|shortcut|osa|macshortcut)$/.test(action)) onElement.moved = `${action === "osa" ? "an" : "a"} ${action} step`;
@@ -3941,7 +4005,7 @@ run {script, validate:true} also checks hotkey names, menu paths and the allow-l
 state at that point: front "${f.front.app || "-"}${f.front.window ? ` \u2014 ${f.front.window}` : ""}"` : "";
           parts.push(text(`script STOPPED at ${humanLabel(f.step.label)} (${f.step.display}), step ${f.step.n}: ${f.message}${st}
 ${lines.join("\n")}`), ...rep.frames.flatMap(framePart));
-          if (!noPictures()) try {
+          if (!noPictures() && !noFrame) try {
             const gg = geo ?? await geometry();
             const crop = f.at ? await act({ action: "zoom", region: [Math.max(0, f.at[0] - 200), Math.max(0, f.at[1] - 130), Math.min(gg.sw, f.at[0] + 200), Math.min(gg.sh, f.at[1] + 130)], zoom_factor: 1, _in_script: true }) : await act({ action: "shot", scale: 0.5, _in_script: true });
             const im = (crop.content ?? []).find((c) => c.type === "image");
@@ -4315,7 +4379,7 @@ var SHAPE = {
   settle_until_change: z.boolean().optional().describe('after a mutating action, poll the front window + a cheap screenshot hash until it differs from before the action (or settle_ms runs out), then screenshot; the result says "settled: changed" or "settled: timeout". Use when the first screenshot after a click shows the previous state. Default off.')
 };
 var DESKTOP_PARAMS = Object.keys(SHAPE);
-var INTERNAL_PARAMS = ["windows_too", "win_id", "_bind", "_private", "chars"];
+var INTERNAL_PARAMS = ["windows_too", "win_id", "_bind", "_private", "_held", "chars"];
 var ARG_ALIASES = {
   pressEnter: "press_enter",
   pressReturn: "press_enter",
@@ -4412,4 +4476,4 @@ export {
   normalizeArgs,
   registerDesktopTool
 };
-//# sourceMappingURL=chunk-W5Q76STO.js.map
+//# sourceMappingURL=chunk-4SOPVJ4V.js.map

@@ -1,13 +1,14 @@
 import {
   CORE_STALE_REF,
   NativeCoreClient,
+  SHEET_ASK_MS,
   checkCoreSocket,
   nativeCoreBackend,
   nativeCoreLever,
   readCoreToken,
   resolveNativeCoreConfig,
   unreadableAnswer
-} from "./chunk-UZLCLGZU.js";
+} from "./chunk-TPKVEEDG.js";
 import {
   CORE_DEFAULT_TIMEOUT_MS,
   CORE_MAX_REPLY,
@@ -46,7 +47,7 @@ import {
   toDeskWin,
   toStackWin,
   windowsText
-} from "./chunk-WTK7KVXL.js";
+} from "./chunk-CWADG6CW.js";
 import "./chunk-DAFMYE6V.js";
 export {
   CORE_DEFAULT_TIMEOUT_MS,
@@ -66,6 +67,7 @@ export {
   SCRUB_MAX_TEXT,
   SCRUB_MIN_END_PIECE,
   SCRUB_MIN_PIECE,
+  SHEET_ASK_MS,
   START_HINT,
   boundedClean,
   captureRunOk,

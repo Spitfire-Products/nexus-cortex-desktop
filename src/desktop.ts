@@ -25,7 +25,7 @@ import { compileProgram, runProgram, humanLabel, type Frame, type ProgramIO, typ
 import { AxWindowsError, JXA_WINDOWS_SYSTEM_EVENTS, describeWindowProblems, listFromSystemEvents, listWindowsAx, readAxListing, windowListProblems, type AxRead } from './axwindows.js';
 import { fromRequest } from './act.js';
 import { windowsBackend } from './backends/windows.js';
-import { nativeCoreBackend, nativeCoreLever, type CaptureCall, type NativeCoreBackend, type NativeCoreClient, type ScriptWindow, CORE_STALE_REF } from './backends/native-core.js';
+import { nativeCoreBackend, nativeCoreLever, type CaptureCall, type NativeCoreBackend, type NativeCoreClient, type ScriptWindow, type SheetAsk, CORE_STALE_REF } from './backends/native-core.js';
 import { CORE_REASONS, CORE_UNKNOWN_OUTCOME, CoreRefusal, coreKeys, isPrintableKey } from './backends/native-core-protocol.js';
 import { RunawayGuard, createsWindow, parseWindowRows, newWindows, readLedger, writeLedger, appendLedger, openLedgerRows, defaultSharedStop, stopFileActive, registerServer, type WinRowInfo } from './guards.js';
 import type { Region4 } from './desktop-script.js';
@@ -33,7 +33,7 @@ import { own } from './own.js';
 import { closest, hotkeyFor, hotkeyCatalog, comboToKeyEquivalent, keyEquivalentTitle, parseKeyEquivalents, parseLine, substitute, MACRO_NAME, type HotkeyPlatform, validateScript, formatValidateReport, parseMenuList } from './desktop-script.js';
 
 type Mode = 'virtual' | 'real';
-const VERSION = '0.16.4';
+const VERSION = '0.16.5';
 /** The version of the code in THIS process (0.12.2: exported for the `--version` flag and tests). */
 export const DESKTOP_VERSION = VERSION;
 /** 0.12.2: the version in the package.json on disk next to the running code, re-read at every call (null = unreadable). A long-lived MCP server keeps
@@ -1139,6 +1139,9 @@ export function createDesktop(o: DesktopOptions) {
   let reads = 0, lastReadApp = '', lastReadWhere = '';
   /** the value of `reads` when the caller's scan was read: a different one means a newer read (native core) */
   let callerRead = 0;
+  // native core: the newest read of the tool's own (a grab at a point reads the element there from it), and where the verbs surface's refs stand: `privateAt` = the last read the tool made for itself,
+  // `verbsAt` = the last scan the verbs surface gave refs from
+  let newest: PrivateRead | null = null, privateAt = 0, verbsAt = 0;
   // 0.5.4 (field: refs died across processes — every MCP restart / new client lost the last scan): the last AX scan and the last guest
   // scan are persisted in the session home and reloaded when this process has none in memory.
   const axScanFile = path.join(o.home, 'last-ax-scan.json'), guestScanFile = path.join(o.home, 'last-guest-scan.json');
@@ -1912,34 +1915,59 @@ export function createDesktop(o: DesktopOptions) {
   async function findElement(c: { role?: string; label: string }, at: { app?: string; window?: string | number; id?: string } = {}): Promise<Found | null> {
     if (!backend.axScan) throw new Error(AX_ONLY);
     const want = c.label.toLowerCase(), role = c.role?.toLowerCase().replace(/^ax/, '');
+    let cut = '';   // native core: the tree that could not be read to its end
     const read = async (q: { app?: string; window?: string | number; id?: string }, where?: string, sheetOf?: string): Promise<PrivateRead> => {
-      reads++;   // counted before it is made: the core may hold it even when its answer is lost
-      const tree = await backend.axScan!({ ...q, max: 250, depth: 12, budget_ms: 6000 });
+      privateAt = ++reads;   // counted before it is made: the core may hold it even when its answer is lost
+      let tree = await backend.axScan!({ ...q, max: 250, depth: 12, budget_ms: 6000 });
+      if (gated && tree.truncated) {   // native core: more rows than were asked for: the tree is read to its end, so no row is called absent that was never read
+        privateAt = ++reads;
+        tree = { ...tree, ...(await backend.axScan!({ ...(tree.coreId ? { id: tree.coreId } : q), max: 2000, depth: 12, budget_ms: 6000 })) };
+        // (a core reads no more than 2000 rows of a window, so a read that is full may be cut too)
+        if (tree.truncated || tree.els.length >= 2000) cut = `the element tree of the window ${JSON.stringify(String(tree.window).replace(/[\u0000-\u001f]+/g, ' ').slice(0, 60))} of ${JSON.stringify(tree.app.slice(0, 40))} was cut at ${tree.els.length} rows`;
+      }
       const mine: PrivateRead = { ...tree, ...(where ? { where } : {}), ...(sheetOf ? { sheetOf } : {}), by: 'private' };
-      lastReadApp = tree.app; lastReadWhere = mine.where ?? '';
+      lastReadApp = tree.app; lastReadWhere = mine.where ?? ''; newest = mine;
       if (!gated) { callerScan = { ...tree, at: Date.now() }; persist(axScanFile, callerScan); }   // the built-in backends, as before
       return mine;
+    };
+    // native core: the tree of a window whose sheet is open holds the sheet's rows too: a row of role Sheet, then the sheet's controls. A row is the sheet's only where its id lies under the Sheet
+    // row's id. null = no proven part (no Sheet row, more than one, ids that show nothing under it, or the tree is the sheet's own)
+    const sheetPart = (els: AxEl[]): Set<number> | null => {
+      const heads = els.flatMap((el, i) => (el.r === 'Sheet' ? [i] : []));
+      if (heads.length !== 1) return null;
+      const h = heads[0]!, s = els[h]!;
+      const under = s.cid ? els.flatMap((el, i) => (el.cid?.startsWith(`${s.cid}.`) ? [i] : [])) : [];
+      const part = new Set([h, ...under]);
+      return under.length && part.size < els.length ? part : null;
     };
     const search = (tree: PrivateRead): Found | null => {
       const cand = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().replace(/ax/g, '').includes(role) : true) && (el.w > 0 || el.h > 0 || !role));
       const text = (el: AxEl) => [el.t, el.d].map(x => (x ?? '').toLowerCase());
-      const whole = cand.find(({ el }) => text(el).includes(want)), hit = whole ?? cand.find(({ el }) => text(el).some(x => x && x.includes(want)));
-      return hit ? { ref: refOf(hit.el, hit.i), el: hit.el, read: tree, exact: !!whole } : null;
+      const part = gated ? sheetPart(tree.els) : null;   // a sheet blocks its window: of the two, the sheet's row is looked at first
+      const rows = part ? [...cand.filter(x => part.has(x.i)), ...cand.filter(x => !part.has(x.i))] : cand;
+      const whole = rows.find(({ el }) => text(el).includes(want)), hit = whole ?? rows.find(({ el }) => text(el).some(x => x && x.includes(want)));
+      if (!hit) return null;
+      const of = () => `the window ${JSON.stringify(String(tree.window).replace(/[\u0000-\u001f]+/g, ' ').slice(0, 60))} of ${JSON.stringify(String(tree.app).slice(0, 40))}`;
+      const where = part?.has(hit.i) && !tree.sheetOf ? `the sheet of ${tree.where?.replace(', under its sheet', '') ?? of()}` : null;
+      return { ref: refOf(hit.el, hit.i), el: hit.el, read: where ? { ...tree, where, sheetOf: tree.coreId ?? 'its window' } : tree, exact: !!whole };
     };
     // native core: with exactly one sheet on the window meant, the sheet is looked in first, then the window it is on. An exact label beats a partial one; between equals the sheet's
     const pair = gated ? await (backend as NativeCoreBackend).sheetFor?.(at) ?? null : null;
+    /** nothing found: a tree that was cut cannot say that the element is not there */
+    // (of a cut tree only an element with exactly that label is acted on: the exact one may be among the rows that were not read)
+    const or = (hit: Found | null): Found | null => { if (cut && !hit?.exact) throw new Error(`${cut}: no row that was read has exactly that label, and no further row was read; nothing was sent`); return hit; };
     if (!pair) {
       const tree = await read(at);
       if (at.app && !tree.app.toLowerCase().includes(at.app.toLowerCase())) throw new Error(`the scan asked for ${JSON.stringify(at.app.slice(0, 40))} answered with a window of ${JSON.stringify(tree.app.slice(0, 40))}: nothing was sent`);
-      return search(tree);
+      return or(search(tree));
     }
     const of = `the window ${JSON.stringify(pair.under.title.replace(/[\u0000-\u001f]+/g, ' ').slice(0, 60))} of ${JSON.stringify(pair.under.app.slice(0, 40))}`;
     const inSheet = () => read({ id: pair.sheet.id }, `the sheet of ${of}`, pair.under.id);
     const first = search(await inSheet());
     if (first?.exact) return first;
     const second = search(await read({ id: pair.under.id }, `${of}, under its sheet`));
-    if (second && (second.exact || !first)) return second;
-    return first ? search(await inSheet()) : null;   // read again: the core acts only from its newest read
+    if (second && (second.exact || !first)) return or(second);
+    return or(first ? search(await inSheet()) : null);   // read again: the core acts only from its newest read
   }
   async function lookUp(a: any): Promise<Found> {
     const sw = a._target as ScriptWindow | undefined;   // a run script's label is looked up in the script's window and nowhere else
@@ -1958,11 +1986,26 @@ export function createDesktop(o: DesktopOptions) {
   /** native core: does the scan row say that the element takes text? */
   const takesText = (el: AxEl) => /^(AX)?(TextField|TextArea|SearchField|SecureTextField|ComboBox)$/.test(el.r) || /SecureTextField|SearchField/.test(el.sr ?? '') || !!el.st?.includes('editable');
   /** what a step of a run script acted on by its ref (native core): `elementAct` = through the element's own action, which brings no window to the front */
-  type ActResult = { content: any[]; isError?: boolean; byRef?: string; /** a label step: the handle of the element it acted on */ byHit?: Found; /** the window a label was acted in */ on?: { app: string; window: string }; elementAct?: boolean };
+  type ActResult = { content: any[]; isError?: boolean; byRef?: string; /** a label step: the handle of the element it acted on */ byHit?: Found; /** the window a label was acted in */ on?: { app: string; window: string }; elementAct?: boolean; /** native core, a run script: the sentence of a press that closed the script's window */ closed?: string };
   /** what an act on an element is made with: a private handle, else the element a ref names in the caller's scan */
   const handleOf = (found: Found | null, ref: unknown): { el: AxEl; read: { app: string; window: string } } => found ? { el: found.el, read: found.read } : { el: refEl(String(ref ?? '')), read: callerScan! };
   /** how a result names an element: the caller's ref, else (a label: no ref of a private read is ever printed) its role and label */
   const roleAndName = (el: AxEl) => `${el.r.replace(/^AX/, '')} ${JSON.stringify((el.t || el.d || '').slice(0, 80))}`;
+  /** press through the element's own action. Native core: `closed` = its window is no longer in the window list (a press that closes its window), also when the core answered that the outcome
+   *  is unknown: the list is then read once. In a run script the window asked about is the script's; else the one the element was read in. */
+  async function pressElement(a: any, el: AxEl, read: { app: string; window: string; coreId?: string }) {
+    const sw = a._target as ScriptWindow | undefined;
+    const win = !gated ? null : sw?.id ? { id: sw.id, app: sw.app } : read.coreId ? { id: read.coreId, app: read.app } : null;
+    const gone = async () => !!win && (backend as NativeCoreBackend).closed(win);
+    try {
+      const r = await backend.axAct!({ app: read.app, window: read.window, path: el.p, act: 'press' });
+      return { r, closed: r.ok !== false && await gone() };
+    } catch (e) {
+      // only the core's own "unknown" about this press: a refusal that says nothing was done, and a lost answer, stay as they are
+      if (!(e instanceof CoreRefusal && /^[a-z0-9_]+: the outcome is UNKNOWN/.test(e.message) && await gone())) throw e;
+      return { r: { ...el, ok: true, note: 'element action' }, closed: true };
+    }
+  }
   /** set_value (and, on the native core, type addressed to an element): write into the element and read it back. */
   async function writeElement(a: any): Promise<ActResult> {
     const text = (t: string) => ({ type: 'text', text: t });
@@ -2140,19 +2183,24 @@ export function createDesktop(o: DesktopOptions) {
       case 'grab': {
         if (!backend.axAct) throw new Error(AX_ONLY);
         let el: AxEl | undefined;
+        // native core: a point names no ref. After a read the tool made for itself the newest read is that one: the element at the point is taken from it, and no ref of it is printed
+        const point = gated && !a.ref && !!a.coordinate && reads !== callerRead ? newest : null;
         if (a.ref) el = refEl(a.ref);
         else if (a.coordinate) {
-          if (!ensureScan()) throw new Error('grab by coordinate needs a scan first (it picks the smallest scanned element containing the point)');
+          if (!point && !ensureScan()) throw new Error('grab by coordinate needs a scan first (it picks the smallest scanned element containing the point)');
           const pt = toScreen(a.coordinate, g);
-          el = callerScan!.els.filter(e => e.w > 0 && e.h > 0 && pt.x >= e.x && pt.x <= e.x + e.w && pt.y >= e.y && pt.y <= e.y + e.h).sort((x, y) => x.w * x.h - y.w * y.h)[0];
+          el = (point ?? callerScan!).els.filter(e => e.w > 0 && e.h > 0 && pt.x >= e.x && pt.x <= e.x + e.w && pt.y >= e.y && pt.y <= e.y + e.h).sort((x, y) => x.w * x.h - y.w * y.h)[0];
           if (!el) throw new Error(`no scanned element contains [${a.coordinate}]`);
         } else throw new Error('grab needs ref (from scan) or coordinate');
-        const live = await backend.axAct({ app: callerScan!.app, window: callerScan!.window, path: el.p, act: 'get' });
-        const i = callerScan!.els.indexOf(el);
-        return { content: [text(JSON.stringify({ ref: refOf(el, i), role: live.r, subrole: live.sr || undefined, title: live.t, description: live.d || undefined, value: live.v, ...(live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {}), help: live.help || undefined,
+        const from = point ?? callerScan!;
+        const live = await backend.axAct({ app: from.app, window: from.window, path: el.p, act: 'get' });
+        const i = from.els.indexOf(el);
+        return { content: [text(JSON.stringify({ ref: point ? undefined : refOf(el, i), role: live.r, subrole: live.sr || undefined, title: live.t, description: live.d || undefined, value: live.v, ...(live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {}), help: live.help || undefined,
           enabled: live.e, focused: live.f, ...(live.st ? { states: live.st } : {}), children: live.n, center_px: centerPx(live, g), size_px: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }, null, 1))] };
       }
-      case 'verb_gate': return { content: [text('ok')] };
+      // native core, `_held` (the verbs surface asks before it uses an address of its last scan): after a read the tool made for itself since that scan, the address is stale
+      case 'verb_gate': if (gated && a._held && privateAt > verbsAt) throw new CoreRefusal(CORE_STALE_REF, 'stale');
+        return { content: [text('ok')] };
       case 'verb_refuse': { const why = String(a.reason ?? 'refused'); (a._pre ??= {}).refusal = why; throw new Error(why); }   // 0.15: a state_id the verb layer refused: an error that goes through handle() so the refusal is audited
       case 'verb_front': {   // the front window's frame + the "front-window reference" the type guard compares with (a verb that looks at the front window records it)
         const sig = await frontSignature().catch(() => null); if (sig && typeGuardOn) shotFront = sig;
@@ -2171,9 +2219,9 @@ export function createDesktop(o: DesktopOptions) {
         const role = f.role ? String(f.role).toLowerCase().replace(/^ax/, '') : null;
         if (backend.axScan) {
           const ownScan = !(gated && a._private === true);   // native core: a look-up by the verbs surface (find by text, wait for text) is a private read: no ref reaches it
-          if (!ownScan) reads++;   // counted before it is made: the core may hold it even when its answer is lost
+          if (!ownScan) privateAt = ++reads;   // counted before it is made: the core may hold it even when its answer is lost
           const ts = Date.now(); const tree = await backend.axScan({ app: a.app, window: a.window, ...(a._how ? { how: a._how } : {}), max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
-          if (ownScan) { callerScan = { ...tree, at: Date.now() }; persist(axScanFile, callerScan); callerRead = ++reads; } lastReadApp = tree.app;
+          if (ownScan) { callerScan = { ...tree, at: Date.now() }; persist(axScanFile, callerScan); callerRead = ++reads; verbsAt = reads; } else newest = { ...tree, by: 'private' }; lastReadApp = tree.app;
           const rows = tree.els.map((el, i) => ({ el, i })).filter(({ el }) =>
             (f.interactive ? interactive(el) : true) && (role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().includes(role) : true)
             && (q ? `${el.t}\n${el.d}\n${secure(el) ? '' : el.v}`.toLowerCase().includes(q) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0)).map(({ el, i }) => verbRow(el, i, g));
@@ -2259,8 +2307,9 @@ export function createDesktop(o: DesktopOptions) {
         const named = target ? `${a.action} on ${target.r.replace(/^AX/, '')} ${JSON.stringify((target.t || target.d || '').slice(0, 80))} [${a.ref}]` : '';
         // native core, inside a run script: `click e1` is the element's own action (no coordinates, so no coordinates scope; under a sheet the core answers for the element)
         if (target && a._in_script && a.action === 'left_click' && backend.axAct) {
-          const r = await backend.axAct({ app: callerScan!.app, window: callerScan!.window, path: target.p, act: 'press' });
-          return { ...(await after(`${named} via ${r.note}`)), byRef: String(a.ref), elementAct: true };
+          const { r, closed } = await pressElement(a, target, callerScan!);
+          const gone = closed ? `pressed ${roleAndName(target)}; its window closed` : '';
+          return { ...(await after(gone || `${named} via ${r.note}`)), byRef: String(a.ref), elementAct: true, ...(gone ? { closed: gone } : {}) };
         }
         const p = a.coordinate ? toScreen(a.coordinate, g) : a.ref ? toScreen(centerPx(refEl(a.ref), g), g) : await backend.cursor();
         await backend.click(p, button, n); await verifyAt(p, a.action);
@@ -2337,12 +2386,13 @@ export function createDesktop(o: DesktopOptions) {
         let where = '', found: Found | null = null;
         if (!a.ref && a.label) { found = await lookUp(a); where = inWindow(a, found.read); if (!gated) a = { ...a, ref: found.ref }; }   // 0.14: press by role + label (a fresh read of the window)
         const { el, read } = handleOf(found, a.ref);
-        const r = await backend.axAct({ app: read.app, window: read.window, path: el.p, act: 'press' }).catch(e => { throw naming(e, where); });
+        const { r, closed } = await pressElement(a, el, found?.read ?? callerScan!).catch(e => { throw naming(e, where); });
         const name = found && gated ? roleAndName(el) : String(a.ref);
         if (!r.ok) { const [cx, cy] = centerPx(el, g); const p = toScreen([cx, cy], g); await backend.click(p, 'left', 1); await verifyAt(p, 'press'); return after(`pressed ${name} by clicking its center (${r.note})`); }
-        const pressed = await after(`pressed ${found && gated ? name : `${a.ref} (${el.r.replace(/^AX/, '')} ${JSON.stringify(el.t || el.d)})`} via ${gated ? r.note : 'AXPress'}${where}`);
+        const gone = closed ? `pressed ${roleAndName(el)}; ${found?.read.sheetOf && found.read.sheetOf !== found.read.coreId ? 'the sheet closed' : 'its window closed'}` : '';
+        const pressed = await after(gone ? `${gone}${where}` : `pressed ${found && gated ? name : `${a.ref} (${el.r.replace(/^AX/, '')} ${JSON.stringify(el.t || el.d)})`} via ${gated ? r.note : 'AXPress'}${where}`);
         const on = found ? { on: read } : {};
-        return gated && a._in_script ? { ...pressed, ...on, ...(found ? { byHit: found } : { byRef: String(a.ref) }), elementAct: true } : { ...pressed, ...on };
+        return gated && a._in_script ? { ...pressed, ...on, ...(found ? { byHit: found } : { byRef: String(a.ref) }), elementAct: true, ...(gone ? { closed: gone } : {}) } : { ...pressed, ...on };
       }
       case 'set_value': return writeElement(a);
       case 'hotkey': { const combo = hotkeyFor(a.name, platformOf(a)); await backend.key(combo); return after(`hotkey ${a.name} = ${combo}`); }
@@ -2413,10 +2463,16 @@ export function createDesktop(o: DesktopOptions) {
         let fromHeld = !!core && firstIsRef(runnable.steps) === true;
         const start = async (n: number) => { if (!fromHeld) return; fromHeld = false; if (ensureScan()) take(await scanned(), n); };
         /** before anything goes to the front: the script's window is made the front one, confirmed, and said when it had to be brought */
-        const holder = (n: number) => async (point?: Pt, partial?: boolean) => {
-          const h = await core!.holdWindow(target!, { point, partial });
-          target = h.w;
-          if (h.brought) { note(n, `brought ${called(h.w)} to the front first`); audit({ action: 'focus_window', via: 'script', ms: 0, ok: true, ...coreFields(coreClient?.current()) }); }
+        const toSheet: boolean[] = [];   // for the line that is running: where each of its holds found the keys would go (true = the window's own sheet)
+        let noFrame = false;   // the window list did not answer a line's question about a sheet: no failure picture is asked of the core after that
+        const holder = (n: number, keyLine: boolean) => {
+          const keys: SheetAsk | undefined = keyLine ? {} : undefined;   // one for the whole line: the list is asked at most once
+          return async (point?: Pt, partial?: boolean) => {
+            const h = await core!.holdWindow(target!, { point, partial, keys }).catch(e => { if (e instanceof CoreRefusal && e.data?.unanswered) noFrame = true; throw e; });
+            target = h.w; toSheet.push(!!h.sheet);
+            if (h.brought) note(n, `brought ${called(h.w)} to the front first`);
+            if (h.brought || h.focused) audit({ action: 'focus_window', via: 'script', ms: 0, ok: true, ...coreFields(coreClient?.current()) });
+          };
         };
         const io: ProgramIO = {
           async act(step) {
@@ -2452,14 +2508,16 @@ export function createDesktop(o: DesktopOptions) {
                   if (kind === 'element') {
                     const w = (await core.holdWindow(t, { bring: false })).w; target = w;
                     extra = { _target: w, _element: true };
-                  } else extra = { _hold: holder(step.n), _focus_set: true };
+                  } else extra = { _hold: holder(step.n, action === 'key' || action === 'hotkey'), _focus_set: true };
                 } else if (t && kind === 'scan' && !args.app && args.window === undefined && !(await core.frontIsOf(t))) {
                   extra = t.id ? { _window_id: t.id } : { app: t.app };   // a bare scan reads the script's window, not another application's
                 }
               }
               // rc2: typing steps keep the front-window guard inside a script (expect_front is checked at every one; before the script's own first focusing step the cold / warm rule applies)
               const stepArgs = { screenshot: false, ...(fixedMode ? { settle_ms: 150 } : {}), _in_script: true, _focus_set: focusSet, ...(a.expect_front ? { expect_front: a.expect_front } : {}), ...(!fillZoom ? { _no_zoom: true } : {}) };
-              const send = () => act({ ...stepArgs, ...args, ...extra });
+              toSheet.length = 0;
+              const sheetNote = (sent: boolean) => { if (toSheet.includes(true)) note(step.n, `${!sent ? 'the keys of this line were for' : toSheet.every(Boolean) ? 'sent to' : 'part of this line was sent to'} the sheet of ${called(target as unknown as ScriptWindow)}`); };
+              const send = () => act({ ...stepArgs, ...args, ...extra }).then(r => { sheetNote(true); return r; }, (e) => { sheetNote(false); throw e; });
               if (core && kind === 'element') elementLines++;
               const retry = !!core && kind === 'element' && elementLines === 1 && !!target;   // the script's first element line, and only it
               let r: ActResult;
@@ -2481,7 +2539,8 @@ export function createDesktop(o: DesktopOptions) {
               }
               if (!r.elementAct && (FOCUSING.test(action) || (action === 'key' && !keyNeedsGuard(args.text)))) focusSet = true;   // an element action brings nothing to the front: it is no focusing step
               if (r.isError) throw new Error(r.content?.[0]?.text ?? 'failed');
-              if (r.byRef || r.byHit) { if (action !== 'type') onElement = { verb: step.display.split(' ')[0], what: r.byRef ?? roleAndName(r.byHit!.el), ...(r.byHit ? { hit: r.byHit } : { ref: r.byRef }), read: reads }; }
+              if (r.closed) { note(step.n, r.closed); onElement = null; }   // the script's window is gone: a later line says so
+              else if (r.byRef || r.byHit) { if (action !== 'type') onElement = { verb: step.display.split(' ')[0], what: r.byRef ?? roleAndName(r.byHit!.el), ...(r.byHit ? { hit: r.byHit } : { ref: r.byRef }), read: reads }; }
               else if (/^(left_click|right_click|middle_click|double_click|triple_click|left_click_drag|focus_window|launch|fill_field)$/.test(action)) onElement = null;   // the script named another target
               else if (onElement && /^(key|hotkey|menu|shortcut|osa|macshortcut)$/.test(action)) onElement.moved = `${action === 'osa' ? 'an' : 'a'} ${action} step`;
               if (enter) {
@@ -2551,7 +2610,7 @@ export function createDesktop(o: DesktopOptions) {
         if (!rep.ok) {
           const f = rep.failure!; const st = f.front ? `\nstate at that point: front "${f.front.app || '-'}${f.front.window ? ` — ${f.front.window}` : ''}"` : '';
           parts.push(text(`script STOPPED at ${humanLabel(f.step.label)} (${f.step.display}), step ${f.step.n}: ${f.message}${st}\n${lines.join('\n')}`), ...rep.frames.flatMap(framePart));
-          if (!noPictures()) try {   // a cropped frame around the failing point (or a small whole-screen frame when the step has no point)
+          if (!noPictures() && !noFrame) try {   // a cropped frame around the failing point (or a small whole-screen frame when the step has no point)
             const gg = geo ?? await geometry();
             const crop = f.at ? await act({ action: 'zoom', region: [Math.max(0, f.at[0] - 200), Math.max(0, f.at[1] - 130), Math.min(gg.sw, f.at[0] + 200), Math.min(gg.sh, f.at[1] + 130)], zoom_factor: 1, _in_script: true })
               : await act({ action: 'shot', scale: 0.5, _in_script: true });
@@ -2823,7 +2882,7 @@ const SHAPE = {
 /** Every parameter name the tool takes (0.13: an argument outside this set is reported, not silently dropped — field #89 `title`, #90 `pressEnter`). */
 export const DESKTOP_PARAMS: readonly string[] = Object.keys(SHAPE);
 /** Arguments of the internal verb_* read actions (0.15): accepted by handle(), not part of the MCP schema of the `desktop` tool. */
-const INTERNAL_PARAMS: readonly string[] = ['windows_too', 'win_id', '_bind', '_private', 'chars'];
+const INTERNAL_PARAMS: readonly string[] = ['windows_too', 'win_id', '_bind', '_private', '_held', 'chars'];
 
 /** Argument names models use that are not ours → ours (field #89 `title`, #90 `pressEnter`). */
 const ARG_ALIASES: Record<string, string> = { pressEnter: 'press_enter', pressReturn: 'press_enter', press_return: 'press_enter', submit: 'press_enter', windowTitle: 'title', window_title: 'title',

@@ -23,7 +23,7 @@ import {
   verbsEnabled,
   webKeyToCombo,
   wheelNotches
-} from "./chunk-55Q3JGHL.js";
+} from "./chunk-MWX74HFS.js";
 import "./chunk-HGVXLXW5.js";
 import "./chunk-UY2DYNLJ.js";
 import "./chunk-Z3QIS36H.js";

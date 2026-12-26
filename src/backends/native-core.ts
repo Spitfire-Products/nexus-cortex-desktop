@@ -270,14 +270,22 @@ export interface NativeCoreOptions extends Partial<NativeCoreConfig> {
   /** reads the pointer position (a local read-only call of the platform). The core has none; without it `cursor()` is not available and the fail-safe spot cannot see the pointer. */
   pointer?: () => Promise<Pt>;
 }
+/** what one key line knows of its window's own sheet: the list's marks are asked for at most ONCE per line (`asked`). `id` = the sheet they proved; `unanswered` = the list did not answer in time */
+export type SheetAsk = { asked?: boolean; id?: string; unanswered?: boolean };
+/** how long that one question may take: a list that has not answered by then knows no sheet */
+export const SHEET_ASK_MS = 300;
 /** the window a run script is bound to (`id` null = an application the script launched and has not reached yet) */
 export type ScriptWindow = { id: string | null; app: string; pid: number | null; title: string };
 export type NativeCoreBackend = DesktopBackend & { client: NativeCoreClient; /** marks a backend whose caller asked for a gate: desktop.ts refuses the routes that would go around it */ gated: true;
   /** the present window of a scan (by its id, else by application and title when exactly one has both) */
   windowOf(q: { id?: string; app: string; title: string }): Promise<ScriptWindow>;
   /** Refuses unless the window is still there. `bring`: make it the front window with the core's focus verb and CONFIRM it by the core's window list; `point` (screen): that point must be in it and not under
-   *  another application's window. `partial`: something of the same script line was already sent. */
-  holdWindow(t: ScriptWindow, o?: { bring?: boolean; point?: Pt; partial?: boolean }): Promise<{ w: ScriptWindow; brought: boolean }>;
+   *  another application's window. `partial`: something of the same script line was already sent. `keys` (a key line, one object for the line): when the window does not come forward and the
+   *  front window is one of its application's, the window list is asked whether that is its OWN sheet (`sheet_of`); such a sheet counts as the window being in front, and `sheet` says that the keys
+   *  go there. `focused` = the focus verb was sent although nothing had to be brought */
+  holdWindow(t: ScriptWindow, o?: { bring?: boolean; point?: Pt; partial?: boolean; keys?: SheetAsk }): Promise<{ w: ScriptWindow; brought: boolean; sheet?: boolean; focused?: boolean }>;
+  /** is that window no longer in the core's window list? Read once; a list that cannot be read says nothing (false) */
+  closed(t: { id: string; app: string }): Promise<boolean>;
   /** is the present front window one of the target's application (same name and process)? */
   frontIsOf(t: ScriptWindow): Promise<boolean>;
   /** after the core refused an element line of a script `covered`: ask its focus verb for the window, ONCE. true = the core said done. Refuses when the window is gone */
@@ -331,6 +339,22 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
       if (e instanceof CoreRefusal && e.code === 'not_front' && !e.message.startsWith(`not_front: ${CORE_UNKNOWN_OUTCOME}`)) throw new CoreRefusal(`not_front: the window (${whichOf(asTarget(w))}) was not brought to the front; nothing was sent`, 'not_front');
       throw e;
     }
+  };
+
+  /** the window list with the application's main window marked (`main: true`). null = this core gives none (an older one refuses the argument): then there is no main window to read. */
+  const mainRoster = async (): Promise<CoreRoster | null> => {
+    try { return checkRoster((await client.call('roster', { main: true }, { what: 'the window list' })).result); }
+    catch (e) { if (e instanceof CoreRefusal && ['stopped', 'revoked', 'expired', 'bad_token'].includes(e.code)) throw e; return null; }
+  };
+  /** is the front window a sheet of the script's window (same application and process), by the list's own marks? Asked once, within SHEET_ASK_MS: a list that fails or is late knows no sheet */
+  const askForSheet = async (t: ScriptWindow, found: string, ask: SheetAsk): Promise<void> => {
+    ask.asked = true;
+    const ms = Math.min(cfg.timeoutMs, SHEET_ASK_MS), t0 = Date.now();
+    let m: CoreRoster;
+    try { m = checkRoster((await client.call('roster', { main: true }, { what: 'the window list', timeoutMs: ms })).result); }
+    catch (e) { if (e instanceof CoreRefusal && TOKEN_ENDED.includes(e.code)) throw e; ask.unanswered = Date.now() - t0 >= ms - 20; return; }
+    const f = front(m);
+    if (f && !f.own && f.id !== found && (f as { sheet_of?: unknown }).sheet_of === found && f.app === t.app && (f.pid ?? null) === t.pid && m.windows.some(w => w.id === found && !w.own)) ask.id = f.id;
   };
 
   /** a window id (the core's or the local one), an application name, or a part of a title */
@@ -416,7 +440,7 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
     async holdWindow(t, h = {}) {
       const tail = h.partial ? 'the rest of this line was not sent' : 'nothing was sent';
       const which = whichOf(t);
-      const no = (code: string) => new CoreRefusal(`${code}: the script's window (${which}) is not in front and could not be brought there; ${tail}`, code);
+      const no = (code: string) => new CoreRefusal(`${code}: the script's window (${which}) is not in front and could not be brought there; ${tail}`, code, h.keys?.unanswered ? { unanswered: true } : undefined);
       const same = (w: CoreWindow) => isTarget(w, t);
       let r = await roster(); let w: CoreWindow | undefined;
       if (t.id !== null) w = r.windows.find(same);
@@ -432,8 +456,10 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
       if (!w) throw t.id !== null || h.bring === false ? gone(t, tail) : no('no_target');
       const found = w.id, now = t.id !== null ? t : asTarget(w);
       if (h.bring === false) return { w: now, brought: false };
-      let brought = false;
-      if (r.front !== found) {
+      let brought = false, sheet = false, focused = false;
+      const ask = h.keys, first = r.front;
+      const inFront = () => r.front === found || (sheet = !!ask?.id && r.front === ask.id);   // a sheet this line has already proven
+      if (!inFront()) {
         let code = 'not_front';
         try { await act('windowAction', { action: 'focus', windowId: found }); brought = true; }
         catch (e) {
@@ -442,10 +468,17 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
         }
         for (let i = 0; ; i++) {
           r = await roster();
-          if (r.front === found || i >= 3 || code !== 'not_front') break;
+          if (inFront() || i >= 3 || code !== 'not_front') break;
           await new Promise(res => setTimeout(res, 150));
         }
-        if (r.front !== found) throw r.windows.some(x => x.id === found && !x.own) ? no(code) : gone(now, tail);   // it may have closed while it was being brought
+        // a sheet of the script's window is a window of its application: the list's marks are asked for only when the plain check has said that such a window is in front, and once per line
+        const f = front(r);
+        if (r.front !== found && !sheet && ask && !ask.asked && t.id !== null && f && !f.own && appName(f.app) === appName(t.app) && (f.pid ?? null) === t.pid && r.windows.some(x => x.id === found && !x.own)) {
+          await askForSheet(now, found, ask);
+          inFront();
+        }
+        if (sheet && first === ask!.id) { focused = brought; brought = false; }   // the sheet was in front already: nothing was brought
+        if (r.front !== found && !sheet) throw r.windows.some(x => x.id === found && !x.own) ? no(code) : gone(now, tail);   // it may have closed while it was being brought
       }
       const at = r.windows.findIndex(x => x.id === found && !x.own);
       if (at < 0) throw gone(now, tail);
@@ -455,8 +488,9 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
         const why = !holds(w) ? 'outside' : r.windows.some((x, i) => !x.own && !x.minimized && (i < at || x.layer > w!.layer) && (x.app !== w!.app || x.pid !== w!.pid) && holds(x)) ? 'covered' : '';
         if (why) throw new CoreRefusal(`${why === 'covered' ? 'covered' : 'no_target'}: that point is ${why === 'covered' ? "under another application's window, not in" : 'outside'} the script's window (${which}); ${tail}`, why === 'covered' ? 'covered' : 'no_target');
       }
-      return { w: now, brought };
+      return { w: now, brought, ...(sheet ? { sheet } : {}), ...(focused ? { focused } : {}) };
     },
+    async closed(t) { try { return !(await roster()).windows.some(w => !w.own && w.id === t.id && w.app === t.app); } catch { return false; } },
     async close() { client.close(); },
   };
 
@@ -504,11 +538,6 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
       const pass = q.how ? `pass ${another(q, 'N')}, N = ${range}` : `pass window: ${range}`;
       const tail = q.how ? `Nothing was scanned: pass ${another(q, '<number>')}` : `Nothing was ${q.focus ? 'focused' : 'scanned'}: keep the same app and pass window: <number>`;
       return new CoreRefusal(`${lead}${ws.length} window${ws.length === 1 ? ' matches' : 's match'}: ${rows.join(', ')}${rest ? `, and ${rest} more: name a title` : ''} (${pass}). ${tail}`, 'ambiguous_window');
-    };
-    /** the window list with the application's main window marked (`main: true`). null = this core gives none (an older one refuses the argument): then there is no main window to read. */
-    const mainRoster = async (): Promise<CoreRoster | null> => {
-      try { return checkRoster((await client.call('roster', { main: true }, { what: 'the window list' })).result); }
-      catch (e) { if (e instanceof CoreRefusal && ['stopped', 'revoked', 'expired', 'bad_token'].includes(e.code)) throw e; return null; }
     };
     /** the window a request names; null = it names none (the core reads the front window). `prior` = the list made directly before this request */
     const pickWindow = async (q: Query, prior: Fresh): Promise<{ w: CoreWindow; pick?: string; where?: string } | null> => {
@@ -561,6 +590,8 @@ export function nativeCoreBackend(apps: string[], o: NativeCoreOptions = {}): Na
       const again = (lead: string) => { const now = matching(r, a, title); const ws = now.length ? now : matching(r, a, ''); return ws.length ? listing(q, lead, key, now.length ? title : '', ws) : none(); };
       if (!list) {
         if (!a) throw new Error(`no window list is held for this request (window: <number> picks from the list a scan returned): scan with app (or a window title) first. Nothing was ${q.focus ? 'focused' : 'scanned'}.`);
+        const only = matching(r, a, '');   // one window matches: 1 means it, whatever order a list would have
+        if (n === 1 && only.length === 1) return { w: only[0] };
         throw again(`no window list is held for ${JSON.stringify((q.app ?? a).slice(0, 40))}: here it is. `);
       }
       const entry = list.entries[n - 1];

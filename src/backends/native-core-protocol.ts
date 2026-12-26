@@ -293,7 +293,7 @@ export function coreAxEl(row: CoreElement, path: number[]): AxEl {
   const role = String(row.role ?? 'Unknown').replace(/^AX/, '');   // the model reads roles without the macOS prefix
   const cut = !secure && row.value_truncated === true && typeof row.value_chars === 'number' ? row.value_chars : 0;
   const st = stateWords(row.states);
-  return { p: path, ...(row.ref ? { ref: String(row.ref) } : {}), r: role, ...(secure ? { sr: 'SecureTextField' } : {}), t: String(row.name ?? ''), d: '', v: secure ? '' : String(row.value ?? ''), ...(cut ? { vc: cut } : {}),
+  return { p: path, ...(row.ref ? { ref: String(row.ref) } : {}), ...(row.id ? { cid: String(row.id) } : {}), r: role, ...(secure ? { sr: 'SecureTextField' } : {}), t: String(row.name ?? ''), d: '', v: secure ? '' : String(row.value ?? ''), ...(cut ? { vc: cut } : {}),
     x: cx - Math.floor(w / 2), y: cy - Math.floor(h / 2), w, h, e: !st.includes('disabled'), ...(row.focused || st.includes('focused') ? { f: true } : {}), ...(st.length ? { st } : {}) };
 }
 

@@ -36,7 +36,7 @@ import {
   toDeskWin,
   toStackWin,
   windowsText
-} from "./chunk-WTK7KVXL.js";
+} from "./chunk-CWADG6CW.js";
 import "./chunk-DAFMYE6V.js";
 export {
   CORE_DEFAULT_TIMEOUT_MS,

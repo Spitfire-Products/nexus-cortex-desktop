@@ -273,9 +273,10 @@ windows (two panels with the same title; a sheet, which is listed as its own unt
 
 **A window number.** A NUMBER never means a place in the present order: it picks only from a list that was returned to you (or the main-window read) for the same application (the applications the name matches,
 not its spelling), by the window the list gave that number, also after windows were reordered, moved, opened or closed. One list is kept per application, until that application is listed again; a reconnect
-keeps the list; a restart does not. With no such list (a restart, a name that matches other applications) nothing is scanned and the windows are listed; so also when the listed window is gone, belongs to
+keeps the list; a restart does not. With no such list (a restart, a name that matches other applications) nothing is scanned and the windows are listed, with one exception: when exactly ONE window
+matches the `app` you name, `window: 1` means that window. Windows are listed instead also when the listed window is gone, belongs to
 another application or has another title. `window: n` without `app` is taken only directly after the list of ONE application (nothing read or done in between) while its windows are the same ids in the
-same order. `focus_window` takes the same number (`{app, window: 2}`), and so do `press` / `set_value` with a `label`. For `focus_window` a number is always a list number and a string is always a title, an
+same order. `focus_window` takes the same number (`{app, window: 2}`), and so do `press` / `set_value` with a `label`. For `focus_window` a number is always read as a number (a list number, or `1` for the only window that matches) and a string is always a title, an
 application or a window id (`window: "2"` is a title or an id, never a list number). In a scan a string of digits is also read as the number when the held list has it, or when no window title holds those
 digits. With the NexusSense verbs the argument is `container: "App/2"` for `scan` and `root: "App/2"` for `snapshot`, and the list says so.
 
@@ -287,7 +288,16 @@ sheet, the label of `press` / `set_value` (with `app`, and on a script line) is 
 "title" of "App"`, or `..., under its sheet`; a script line says `found in the sheet of the window`). An exact label beats a partial one; between two equal ones the sheet's is taken, because a sheet blocks
 its window. A script's condition (`element` / `enabled`) reads the same way. Without `window`, the window meant is the one the main mark points at (a mark on the sheet means the window it is on), else the
 only window that is no sheet. A sheet counts only for the application and process of its window. With two sheets on the window, a caller that named `app` gets the list of windows and nothing is sent (a
-script's label is looked up in the script's window alone). With a core that marks no sheet, the sheet is one more window, as before.
+script's label is looked up in the script's window alone). With a core that marks no sheet, the sheet is one more window in the list, as before.
+
+**The sheet's rows in the window's tree.** A core's tree of a window whose sheet is open can hold the sheet's controls too: a row of role `Sheet`, then the sheet's controls (the rows whose id lies
+under that row's id; where the ids do not show that, nothing is said about a sheet and the tree is searched in its order). Wherever a label or
+a condition reads such a tree (also with a core that does not mark sheets in its window list), a control of a sheet inside the rows that were read is taken before one of the window with the same label (an exact label still beats a
+partial one), and a result that names the window says `the sheet of ...` (a script line: `found in the sheet of the window`). A tree with no `Sheet` row, or with more than one, is searched in its order.
+
+**A long tree.** A lookup by label and a condition read a tree that has more rows than the first read asks for (250) once more with up to 2000. When that read is full (2000 rows) or says there are
+more, only an element with exactly the label asked for, among the rows read, is acted on. Otherwise the line stops: `the element tree of the window ... was cut at N rows: ...; nothing was sent`. A
+partial match is not taken then, and the label is not reported as absent.
 
 **A focus that did not happen.** A core that confirms a focus answers `not_front` when its window list does not show the window in front, and `focus_window` passes that on: `not_front: the window
 (<app> "<title>") was not brought to the front; nothing was sent`. A core that does not confirm answers as before.
@@ -310,7 +320,7 @@ a step on a ref goes into THAT element, by the element's own text action, when t
 (`type after click e1: the element takes no text; give a ref or use set_value`). It also stops when a `key`, `hotkey`, `menu` or `shortcut` line, or a new scan of the same window, came between.
 **No Return after an element step.** An element action moves no keyboard focus and the core offers no Return addressed to an element, so `type enter -- TEXT` (or a text that ends in a newline, on macOS)
 after a step on a ref or a label puts the text into that element and then STOPS the script: `no_element_return: the Return key could not be addressed to <role> "<label>"; the text was entered, Return was
-not sent`. To press Return wherever the focus is in the script's window, write `key Return` on its own line; to move the focus first, click the field at a point (`click X,Y`). A disabled element is
+not sent`. To press Return wherever the focus is in the script's window (or in its own sheet, when that is in front), write `key Return` on its own line; to move the focus first, click the field at a point (`click X,Y`). A disabled element is
 refused before anything is sent, also for a direct click by ref. `insert e2 -- TEXT` (or `insert ROLE "LABEL" -- TEXT`) is the script form of `set_value insert:true`. A script step whose outcome is unknown
 (`no_result`, `uncertain`) is labelled `UNKNOWN`, not `FAILED`: its line starts with the reason code, the script stops there, and you read again before repeating.
 
@@ -320,7 +330,7 @@ Every later line is one of three kinds:
   a scan of that window. No window has to be in front for this.
 - a line that goes to whatever is in front (`key`, `hotkey`, a `type` or `paste` that follows no ref, `dclick` / `rclick` / `tclick`, a point click, `scroll`, `move`, `fill`): first the script's window is
   made the front window with the core's focus action, and the core's window list must then say it is in front (the line says when it had to be brought). Otherwise the script stops there:
-  `<reason code>: the script's window (<app> "<title>") is not in front and could not be brought there; nothing was sent`. This is checked again before each further key of the same line. A point must lie in
+  `<reason code>: the script's window (<app> "<title>") is not in front and could not be brought there; nothing was sent`. (On a `key` or `hotkey` line the window's own sheet in front counts too: see "The window's own sheet in front".) This is checked again before each further key of the same line. A point must lie in
   the script's window and not under another application's window.
 - a line that names a new window: another `scan` with `app=` / `window=`, `focus`, or `launch`. The target changes and the result says so. A bare `scan` reads the script's window, or the front window when
   that is the same application's. After `launch APP` the target is that application: its front window, or its only window.
@@ -333,24 +343,36 @@ forward; nothing was sent`. An answer about approval from that focus (`needs_app
 it cannot, the line stops with `not_front` (or the core's other reason) and nothing is sent. A core that checks the effect of a key answers that the outcome is unknown when a key changes nothing
 visible: **a key with no visible effect stops the script**, and the result says which line (`UNKNOWN`). Read the window again, then run the rest.
 
-**A closed window.** When the script's window is gone, every kind of line says so: `no_target: the script's window (<app> "<title>") is gone; nothing was sent` (a bare `scan` and a condition leave the
+**The window's own sheet in front.** On a `key` or `hotkey` line, when the script's window does not come forward and the front window is one of its application's (same process), the client asks the
+core's window list (with `main: true`), once per line, whether that window is a sheet of the script's window (`sheet_of`). When it is, the window counts as in front: the keys go to the sheet and the line
+says `sent to the sheet of <app> "<title>"` (`part of this line was sent to the sheet of ...` when only some keys of the line did; `the keys of this line were for the sheet of ...` when the line stops). A
+`Return` then confirms whatever the sheet offers, also a sheet that opened after your scan. The question gets 300 ms (less when the core's timeout is shorter), the only time this adds to the front check
+of a line: a list that fails or has not answered by then knows no sheet, and the line stops `not_front` as before (with no failure picture when it did not answer). A sheet of another window or
+application, and every other kind of line (`type`, `paste`, a point click, `scroll`, `fill`), stop as before. With a core that marks no sheet the line stops as before.
+
+**A closed window.** When the script's window is gone, every kind of line says so (one exception for a bare `scan`, under Known): `no_target: the script's window (<app> "<title>") is gone; nothing was sent` (a bare `scan` and a condition leave the
 name out).
 
-A dialog or sheet that opens as its own window is not the script's window (but see "A label and a sheet" for labels): the next line of the second kind tries to bring the script's window forward and stops when the dialog stays in front; `scan` it
+**A press that closes its window.** When the core says a press was done and the window is no longer in its window list, the result says `pressed <role> "<label>"; its window closed` (`pressed Button "Close"; ...`). When the core
+answers that the outcome of the press is unknown, the list is read once, and a window that is gone is reported in the same words (that the press is what closed it is then not known). In a `run` script this is about
+the script's window: a later line that goes to that window stops as above. A direct `press` says it about the window the element was read in (a label found in a marked sheet: `the sheet closed`).
+This holds for `press`, and in a script for `click` / `left_click` by ref. A point click, `dclick` or key that closes a window is reported as before.
+
+A dialog or sheet that opens as its own window is not the script's window (but see "A label and a sheet" for labels and "The window's own sheet in front" for key lines): the next line of the second kind tries to bring the script's window forward and stops when the dialog stays in front; `scan` it
 (`scan app=…`) to make it the target. Lines BEFORE the first line that names a window go to the front window under the ordinary rules, and the result counts them; when the first such line is a step on a
 ref you already hold, that window is the target from the first line on. A script that names no window at all behaves as it did before. Outside a script nothing of this applies.
 
-**Known.** A window whose title keeps changing cannot be picked by number. On the verbs surface (`NEXUS_DESKTOP_VERBS=1`) the `stale` rule above does not apply: after `wait_for` or a text look-up a ref still clicks or types at the place the scan gave, as in 0.16.3, so after a wait scan again before a ref. `window: n` without `app` is refused after a title-only list and after anything else came between (name the `app`). A script
-line has no `app=` for `press` / `set_value`: scan first. A dialog or sheet of the script's application that is its own window stops a later key line until it is scanned, also a sheet that a label line
-just acted in. Where element ids are positions in the tree, a list whose rows shift between your scan and
-your ref line makes a ref mean the row now at that position: scan directly before the ref line. A `key Return` line goes to whatever holds the focus in the script's window, not to the element of the line before it. A label that matches only partly in a sheet, with no exact match in
+**Known.** When the script's window is gone and another window of the same application is in front, a bare `scan` does not say that it is gone: it reads that window, which becomes the script's window, and a following key goes there (as in 0.16.4). A window whose title keeps changing cannot be picked by number. `click eN` on a plain text field can answer that the outcome is unknown (nothing visible changed) and stop the script: use `insert` or `set_value`. `window: n` without `app` is refused after a title-only list and after anything else came between (name the `app`). A script
+line has no `app=` for `press` / `set_value`: scan first. A dialog of the script's application that is its own window and is not marked as a sheet of the script's window stops a later key line until it is scanned; a sheet of the script's
+window stops a later line of the second kind that is no `key` or `hotkey` line. Where element ids are positions in the tree, a list whose rows shift between your scan and
+your ref line makes a ref mean the row now at that position: scan directly before the ref line. A `key Return` line goes to whatever holds the focus in the script's window (or its own sheet in front), not to the element of the line before it. A label that matches only partly in a sheet, with no exact match in
 the window under it, is taken in the sheet. `dclick`, `tclick`, `rclick` by ref
 are clicks at a point. What the core does for a click by ref on an element that has no action of its own is the core's decision. A core that echoes only one field of a longer typed text can show an 8 to 11 character piece of it
 in a result (not in the log).
 
 **One name for an element.** `scan` names each element by the ref the core gave it (`e1`, `e2`, ...); `press`, `grab`, `set_value` and clicks take that ref, and every result uses it. A ref holds until the
 next scan. A ref also stops working when the tool reads for itself: after a lookup by label or a condition, a ref line stops with
-`stale` and nothing is sent, so a script that needs a ref after a lookup writes `scan` again. The result of a line addressed by label names the element by role and label and prints no ref (`pressed Button "Save"`; 0.16.3 printed `pressed e1 (Button "Save")`): a lookup by label is the tool's own read and gives no ref. A ref line after a label line with no `scan` before it says `no scan yet` (0.16.3 acted). `grab` at a coordinate after a lookup answers `stale` too. Roles are written without the `AX` prefix (`Button`, `TextField`, `SecureTextField`). A value the core cut says so: `value cut at 500 of N characters`.
+`stale` and nothing is sent, so a script that needs a ref after a lookup writes `scan` again. The result of a line addressed by label names the element by role and label and prints no ref (`pressed Button "Save"`; 0.16.3 printed `pressed e1 (Button "Save")`): a lookup by label is the tool's own read and gives no ref. A ref line after a label line with no `scan` before it says `no scan yet` (0.16.3 acted). `grab` at a coordinate names no ref: after a lookup it gives the element at that point as the newest read has it, without a `ref`. On the NexusSense verbs the same rule holds within one server process (it is not remembered across a restart of the server), after `wait_for` and a text look-up too: a verb that is given an address then refuses it `stale`, and so does `grab` by `x`,`y`, until the verbs scan again (`scan`, `snapshot`, or `get_content` with no address; a `scan` of the `desktop` tool does not make their addresses current). Roles are written without the `AX` prefix (`Button`, `TextField`, `SecureTextField`). A value the core cut says so: `value cut at 500 of N characters`.
 
 **Replace or insert.** `set_value {ref, text}` empties the element and writes the text. `set_value {ref, text, insert:true}` clears nothing: the text goes in at the caret. The core uses the element's own
 insert action where it has one; where it has none it clicks the element first, which puts the caret where the click lands. `insert` exists on this backend only. `type` also writes at the caret.
@@ -481,7 +503,7 @@ Results are text sized for a model; only `screenshot` returns an image. Coordina
 
 A web verb takes a CSS selector. A desktop has none. The one address form is the **ref that `scan` returns** (`e12`, row 12 of the latest scan). It is accepted as
 `ref` or as `selector`, wherever a web verb takes either. A CSS selector is refused with a one-line reason; nothing is guessed. An address is valid until the next
-scan and is kept on disk (`<home>/last-verb-scan.json`), so it survives a new server process.
+scan and is kept on disk (`<home>/last-verb-scan.json`), so it survives a new server process. (On the native core backend a read the tool makes for itself also ends it, within one server process: see "One name for an element".)
 
 On macOS and Windows a row is an accessibility element (role and name). **On Linux X11 there is no element tree yet (AT-SPI is not wired), so a row is a native
 window**: `scan` lists windows, `click` on an address clicks the window's centre, `grab` reads its current title. The scan header says which level you got.
@@ -542,7 +564,7 @@ actions of the `desktop` tool, and a verb given only `x` and `y`, are not change
 characters of a hash of the identities and frames of the windows that own the rows. It is printed in the scan header (`... — 118 ms — state s7-1a2b3c4d`). Each remembered row also
 keeps the **window that owns it**: window id, process id and application where the platform says them, a hash of the window title (the memo never holds more of a title than the scan
 already shows) and its frame in screenshot pixels. The memo also counts the mutating verbs run since the scan (`acts`); the count goes into the audit row and is never a reason to
-refuse: **acting does not make a scan stale**, so several verbs may follow one scan as long as each passes its own check below (that is the speed lever).
+refuse: **acting does not make a scan stale**, so several verbs may follow one scan as long as each passes its own check below (that is the speed lever). (The native core backend is stricter after a text look-up or a wait, within one server process: see "One name for an element".)
 
 **Two ids in the audit row.** An addressed call that carries a state id records both: `state_id` is the id of the CURRENT scan, `state_id_given` is the id the caller passed with the call (absent when it passed none), for calls
 that went ahead and for refused ones alike. So a refusal row reads `state_id_given: s6-9f3a11c0`, `state_id: s7-1a2b3c4d`, and a click that acted with the current id shows the two equal. (Through the MCP stdio server the id arrives
@@ -942,6 +964,12 @@ The window budget is based on what the server OBSERVES (it lists the windows rig
 
 ## Changes
 
+- **0.16.5** — the native core backend (experimental, off by default), from a run of 0.16.4 on a Mac. A label or condition takes a control of an open sheet (one inside the rows read) before one of the window with the same label also
+  when it reads the window's own tree, but only where the tree's row ids show which rows lie under the sheet's row (where they do not, the rows are searched in the tree's order, as 0.16.4 did, and the
+  window's own control can be the one taken); a tree with more rows is read further (to 2000) before anything is called absent; of a tree that is still cut only an exact label is acted on. A `key` or `hotkey` line with
+  the script window's own sheet in front goes to that sheet and says so. A press that closes its window says `its window closed`, also where the core answers that the outcome is unknown. `window: 1` is
+  taken when exactly one window matches. On the NexusSense verbs an address is now `stale` after a read the tool made for itself. `grab` at a
+  coordinate after a lookup returns the element again (without a ref).
 - **0.16.4** — the native core backend (experimental, off by default), using what a newer core answers; with an older core these stay as they were except those marked (all). `focus_window` passes a
   `not_front` on; the first element line of a `run` script that is refused `covered` is sent once more after one focus of the script's window; a `label` looks in the window's one marked sheet first and
   then in the window. (all) After a lookup by label or a condition a ref line stops with `stale` until you `scan` again. (all) `type enter` after a step on a ref or a label enters the text and stops with `no_element_return`: a Return is no longer sent to whatever holds the focus. (all) A script's
