@@ -1,10 +1,10 @@
 import {
   registerVerbTools,
   verbsEnabled
-} from "./chunk-YKAOWSYK.js";
+} from "./chunk-55Q3JGHL.js";
 import {
   registerDesktopTool
-} from "./chunk-KWSMGNMY.js";
+} from "./chunk-W5Q76STO.js";
 import {
   PERM_ALLOWS,
   SETTINGS_URL,
@@ -31,7 +31,7 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 async function createDesktopMCP(opts = {}) {
   const home = opts.home ?? process.env.NEXUS_BROWSER_HOME ?? path.join(os.homedir(), ".nexus-cortex", "browser");
-  const server = new McpServer({ name: "nexus-desktop", version: "0.16.3" });
+  const server = new McpServer({ name: "nexus-desktop", version: "0.16.4" });
   const desktop = registerDesktopTool(server, home, typeof opts.preflight === "boolean" ? { preflight: opts.preflight } : {});
   if (!desktop) throw new Error("nexus-desktop: NEXUS_DESKTOP is not set to virtual|real \u2014 run `cortex desktop enable`");
   const verbs = opts.verbs ?? verbsEnabled() ? registerVerbTools(server, desktop, home) : void 0;
@@ -292,4 +292,4 @@ export {
   runSetupPermissions,
   runPermissionsCli
 };
-//# sourceMappingURL=chunk-XBXCEOI4.js.map
+//# sourceMappingURL=chunk-NWID2LZC.js.map

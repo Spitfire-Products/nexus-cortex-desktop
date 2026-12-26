@@ -25,7 +25,7 @@ import { compileProgram, runProgram, humanLabel, type Frame, type ProgramIO, typ
 import { AxWindowsError, JXA_WINDOWS_SYSTEM_EVENTS, describeWindowProblems, listFromSystemEvents, listWindowsAx, readAxListing, windowListProblems, type AxRead } from './axwindows.js';
 import { fromRequest } from './act.js';
 import { windowsBackend } from './backends/windows.js';
-import { nativeCoreBackend, nativeCoreLever, type CaptureCall, type NativeCoreBackend, type NativeCoreClient, type ScriptWindow } from './backends/native-core.js';
+import { nativeCoreBackend, nativeCoreLever, type CaptureCall, type NativeCoreBackend, type NativeCoreClient, type ScriptWindow, CORE_STALE_REF } from './backends/native-core.js';
 import { CORE_REASONS, CORE_UNKNOWN_OUTCOME, CoreRefusal, coreKeys, isPrintableKey } from './backends/native-core-protocol.js';
 import { RunawayGuard, createsWindow, parseWindowRows, newWindows, readLedger, writeLedger, appendLedger, openLedgerRows, defaultSharedStop, stopFileActive, registerServer, type WinRowInfo } from './guards.js';
 import type { Region4 } from './desktop-script.js';
@@ -33,7 +33,7 @@ import { own } from './own.js';
 import { closest, hotkeyFor, hotkeyCatalog, comboToKeyEquivalent, keyEquivalentTitle, parseKeyEquivalents, parseLine, substitute, MACRO_NAME, type HotkeyPlatform, validateScript, formatValidateReport, parseMenuList } from './desktop-script.js';
 
 type Mode = 'virtual' | 'real';
-const VERSION = '0.16.3';
+const VERSION = '0.16.4';
 /** The version of the code in THIS process (0.12.2: exported for the `--version` flag and tests). */
 export const DESKTOP_VERSION = VERSION;
 /** 0.12.2: the version in the package.json on disk next to the running code, re-read at every call (null = unreadable). A long-lived MCP server keeps
@@ -794,7 +794,7 @@ export function createDesktop(o: DesktopOptions) {
     return engine ? `internal error (${(e as Error).constructor.name})` : m.slice(0, 300);
   };
   /** native core: an action addressed to an element (a ref of the last scan). It goes through the element's own action in the core, not through the keyboard, so it needs no front window. */
-  const byElement = (a: any) => gated && !!rawBackend.axAct && (a.action === 'set_value' || a.action === 'type') && typeof a.ref === 'string' && !!a.ref;
+  const byElement = (a: any) => gated && !!rawBackend.axAct && (a.action === 'set_value' || a.action === 'type') && ((typeof a.ref === 'string' && !!a.ref) || !!a._hit);
   /** native core: the core's code when a step or a request has an outcome nobody knows (it may have happened), else null */
   const unknownOutcome = (m: string) => /^(uncertain|no_result): /.exec(m)?.[1] ?? /^([a-z0-9_]+): the outcome is UNKNOWN/.exec(m)?.[1] ?? null;
   /** native core: this connection is known to give no screenshot (no capture side, or a token without the scope): the automatic ones are not asked for */
@@ -1006,7 +1006,7 @@ export function createDesktop(o: DesktopOptions) {
     return `saved ${full} (${png.length} bytes)`;
   }
   /** 0.2.6 feedback loop: classify an error so the stats roll up by cause, not by message text. */
-  const errClass = (m: string) => /^no_target: /.test(m) ? 'no_target' : /^not_front: /.test(m) ? 'not_front' : /^stale: /.test(m) ? 'stale' : /^covered: /.test(m) ? 'covered' : /FAILSAFE/.test(m) ? 'failsafe' : /^runaway guard/.test(m) ? 'runaway' : /refused: .*(front window|front-window)|does not match expect_front/.test(m) ? 'front_guard' : /STOPPED/.test(m) ? 'stopped' : /Unattended mode never shows/.test(m) ? 'permission_refused' : /permission dialog is open/.test(m) ? 'dialog_open' : /did not come to the front|front app is still/.test(m) ? 'focus_failed' : /permission|Accessibility|Screen Recording/i.test(m) ? 'permission'
+  const errClass = (m: string) => /^no_target: /.test(m) ? 'no_target' : /^not_front: /.test(m) ? 'not_front' : /^stale: /.test(m) ? 'stale' : /^covered: /.test(m) ? 'covered' : /^no_element_return: /.test(m) ? 'no_element_return' : /FAILSAFE/.test(m) ? 'failsafe' : /^runaway guard/.test(m) ? 'runaway' : /refused: .*(front window|front-window)|does not match expect_front/.test(m) ? 'front_guard' : /STOPPED/.test(m) ? 'stopped' : /Unattended mode never shows/.test(m) ? 'permission_refused' : /permission dialog is open/.test(m) ? 'dialog_open' : /did not come to the front|front app is still/.test(m) ? 'focus_failed' : /permission|Accessibility|Screen Recording/i.test(m) ? 'permission'
     : /pointer was moved/.test(m) ? 'cursor_moved' : /input was ignored/.test(m) ? 'input_ignored' : /allow-list/.test(m) ? 'allow_list' : /outside the|coordinate must|region must/.test(m) ? 'coordinate'
     : /secure desktop|locked or disconnected|UIPI|session is (locked|disconnected)|workstation is locked/i.test(m) ? 'blocked' : /timed? ?out|ETIMEDOUT|SIGTERM/i.test(m) ? 'timeout' : /cliclick|type encoding/i.test(m) ? 'backend' : 'other';
   /** Roll the audit log up per action (count, errors, p50/p95 ms) + error classes — the numbers behind every feedback report. */
@@ -1128,13 +1128,23 @@ export function createDesktop(o: DesktopOptions) {
       }
 
   // ── 0.4: native perception (nexus-sense scan/grab parity) — macOS Accessibility tree, refs stable until the next scan ──
-  let lastScan: (AxTree & { at: number }) | null = null;
+  // TWO KINDS OF READ, two types. A REF (eN) MEANS THE ELEMENT THE CALLER'S OWN SCAN PRINTED: `refEl` resolves against `callerScan` and nothing else, and only a scan the caller asked for is stored
+  // there. And a ref is valid only while that scan is the newest read: after a read of the tool's own, every use of a ref stops as stale (nothing is read again or matched to revive it). A read the tool makes for itself (a label lookup, a condition, a look into a sheet) is a PrivateRead: it cannot be assigned to `callerScan` (the type says so), is never persisted, and what
+  // it finds is acted on only through the `Found` handle it returns. (The built-in backends have no sheet and no scan state: there the lookup is still stored, as before.)
+  type CallerScan = AxTree & { at: number; by?: 'caller' };
+  type PrivateRead = AxTree & { by: 'private' };
+  type Found = { el: AxEl; ref: string; read: PrivateRead; exact: boolean };
+  let callerScan: CallerScan | null = null;
+  /** every read of either kind: how many so far, and of which application the last one was (words and guards only: no element is reached through these) */
+  let reads = 0, lastReadApp = '', lastReadWhere = '';
+  /** the value of `reads` when the caller's scan was read: a different one means a newer read (native core) */
+  let callerRead = 0;
   // 0.5.4 (field: refs died across processes — every MCP restart / new client lost the last scan): the last AX scan and the last guest
   // scan are persisted in the session home and reloaded when this process has none in memory.
   const axScanFile = path.join(o.home, 'last-ax-scan.json'), guestScanFile = path.join(o.home, 'last-guest-scan.json');
   const persist = (file: string, v: unknown) => { try { fs.mkdirSync(o.home, { recursive: true }); fs.writeFileSync(`${file}.tmp`, JSON.stringify(v)); fs.renameSync(`${file}.tmp`, file); } catch { /* best effort */ } };
   const restore = <T,>(file: string): T | null => { try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return v && Array.isArray(v.els) ? v as T : null; } catch { return null; } };
-  const ensureScan = () => { if (!lastScan) lastScan = restore<AxTree & { at: number }>(axScanFile); return lastScan; };
+  const ensureScan = () => { if (!callerScan) callerScan = restore<CallerScan>(axScanFile); return callerScan; };
   const AX_ONLY = 'scan/grab/press/set_value read the macOS Accessibility tree — not available here (X11: AT-SPI not wired yet). Inside a Parallels Windows guest the guest\'s controls are invisible to macOS: use screenshot/zoom + keyboard/macros there.';
   /** the one name of an element: the ref its backend gave (native core), else its place in the scan */
   const refOf = (el: AxEl, i: number) => el.ref ?? `e${i + 1}`;
@@ -1142,8 +1152,9 @@ export function createDesktop(o: DesktopOptions) {
   const cutNote = (el: AxEl) => (el.vc ? `value cut at ${[...el.v].length} of ${el.vc} characters` : '');
   const refEl = (ref: string) => {
     if (!ensureScan()) throw new Error('no scan yet — run {action:"scan"} first (refs come from the most recent scan)');
-    const m = /^e(\d+)$/.exec(String(ref ?? '')); const el = m ? lastScan!.els.find((x, i) => refOf(x, i) === `e${Number(m[1])}`) : undefined;
-    if (!el) throw new Error(`unknown ref "${ref}" (last scan has e1–e${lastScan!.els.length})`);
+    if (gated && reads !== callerRead) throw new CoreRefusal(CORE_STALE_REF, 'stale');   // every use of a ref passes here: an element action and a click at its coordinates alike
+    const m = /^e(\d+)$/.exec(String(ref ?? '')); const el = m ? callerScan!.els.find((x, i) => refOf(x, i) === `e${Number(m[1])}`) : undefined;
+    if (!el) throw new Error(`unknown ref "${ref}" (last scan has e1–e${callerScan!.els.length})`);
     return el;
   };
   // 0.11.5 (field: a 62k-char iTerm2 text area reported center [785,-7156]): the center of the part ON SCREEN, so a click target is always visible
@@ -1443,7 +1454,7 @@ export function createDesktop(o: DesktopOptions) {
       return;
     }
     if (a.action === 'set_value') {
-      const sc = ensureScan(); const app = (sc as any)?.app as string | undefined;
+      const app: string | undefined = lastReadApp || (ensureScan() as any)?.app;
       if (a.allow_front_change !== true && cur && app && !cur.toLowerCase().includes(app.toLowerCase())) throw say(`the element comes from a scan of ${app}, which is not in front`);
       return;
     }
@@ -1896,57 +1907,83 @@ export function createDesktop(o: DesktopOptions) {
     try { const w = String(await backend.windows()); if (windowListProblems(w).length) return false;   // rc4: an incomplete list cannot say an app has no window
       return !w.toLowerCase().split('\n').some(l => l.toLowerCase().startsWith(want.toLowerCase())); } catch { return false; }
   }
-  /** 0.14: an element by role + label — scans the front window (accessibility tree) and picks the best match; refs then refer to THIS scan. null = no match.
+  /** 0.14: an element by role + label — reads the window (accessibility tree) for itself and picks the best match; the handle returned is the only way to it. null = no match.
    *  `at` (native core): the application (and window) the caller named. Then only that window is read and searched (the same window rule as a scan's), never the front window of another application. */
-  async function findElement(c: { role?: string; label: string }, at: { app?: string; window?: string | number; id?: string } = {}): Promise<{ ref: string; el: AxEl } | null> {
+  async function findElement(c: { role?: string; label: string }, at: { app?: string; window?: string | number; id?: string } = {}): Promise<Found | null> {
     if (!backend.axScan) throw new Error(AX_ONLY);
-    const tree = await backend.axScan({ ...at, max: 250, depth: 12, budget_ms: 6000 });
-    lastScan = { ...tree, at: Date.now() }; persist(axScanFile, lastScan);
-    if (at.app && !tree.app.toLowerCase().includes(at.app.toLowerCase())) throw new Error(`the scan asked for ${JSON.stringify(at.app.slice(0, 40))} answered with a window of ${JSON.stringify(tree.app.slice(0, 40))}: nothing was sent`);
     const want = c.label.toLowerCase(), role = c.role?.toLowerCase().replace(/^ax/, '');
-    const cand = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().replace(/ax/g, '').includes(role) : true) && (el.w > 0 || el.h > 0 || !role));
-    const text = (el: AxEl) => [el.t, el.d].map(x => (x ?? '').toLowerCase());
-    const hit = cand.find(({ el }) => text(el).includes(want)) ?? cand.find(({ el }) => text(el).some(x => x && x.includes(want)));
-    return hit ? { ref: refOf(hit.el, hit.i), el: hit.el } : null;
+    const read = async (q: { app?: string; window?: string | number; id?: string }, where?: string, sheetOf?: string): Promise<PrivateRead> => {
+      reads++;   // counted before it is made: the core may hold it even when its answer is lost
+      const tree = await backend.axScan!({ ...q, max: 250, depth: 12, budget_ms: 6000 });
+      const mine: PrivateRead = { ...tree, ...(where ? { where } : {}), ...(sheetOf ? { sheetOf } : {}), by: 'private' };
+      lastReadApp = tree.app; lastReadWhere = mine.where ?? '';
+      if (!gated) { callerScan = { ...tree, at: Date.now() }; persist(axScanFile, callerScan); }   // the built-in backends, as before
+      return mine;
+    };
+    const search = (tree: PrivateRead): Found | null => {
+      const cand = tree.els.map((el, i) => ({ el, i })).filter(({ el }) => (role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().replace(/ax/g, '').includes(role) : true) && (el.w > 0 || el.h > 0 || !role));
+      const text = (el: AxEl) => [el.t, el.d].map(x => (x ?? '').toLowerCase());
+      const whole = cand.find(({ el }) => text(el).includes(want)), hit = whole ?? cand.find(({ el }) => text(el).some(x => x && x.includes(want)));
+      return hit ? { ref: refOf(hit.el, hit.i), el: hit.el, read: tree, exact: !!whole } : null;
+    };
+    // native core: with exactly one sheet on the window meant, the sheet is looked in first, then the window it is on. An exact label beats a partial one; between equals the sheet's
+    const pair = gated ? await (backend as NativeCoreBackend).sheetFor?.(at) ?? null : null;
+    if (!pair) {
+      const tree = await read(at);
+      if (at.app && !tree.app.toLowerCase().includes(at.app.toLowerCase())) throw new Error(`the scan asked for ${JSON.stringify(at.app.slice(0, 40))} answered with a window of ${JSON.stringify(tree.app.slice(0, 40))}: nothing was sent`);
+      return search(tree);
+    }
+    const of = `the window ${JSON.stringify(pair.under.title.replace(/[\u0000-\u001f]+/g, ' ').slice(0, 60))} of ${JSON.stringify(pair.under.app.slice(0, 40))}`;
+    const inSheet = () => read({ id: pair.sheet.id }, `the sheet of ${of}`, pair.under.id);
+    const first = search(await inSheet());
+    if (first?.exact) return first;
+    const second = search(await read({ id: pair.under.id }, `${of}, under its sheet`));
+    if (second && (second.exact || !first)) return second;
+    return first ? search(await inSheet()) : null;   // read again: the core acts only from its newest read
   }
-  async function resolveRef(a: any): Promise<string> {
+  async function lookUp(a: any): Promise<Found> {
     const sw = a._target as ScriptWindow | undefined;   // a run script's label is looked up in the script's window and nowhere else
     const at: { app?: string; window?: string | number; id?: string } = !gated ? {} : sw ? (sw.id ? { id: sw.id } : { app: sw.app })
       : { ...(typeof a.app === 'string' && a.app ? { app: a.app as string } : {}), ...((typeof a.window === 'string' && a.window) || typeof a.window === 'number' ? { window: a.window as string | number } : {}) };
     const hit = await findElement({ role: a.role, label: String(a.label) }, at);
-    if (!hit && (at.app || at.window !== undefined || at.id)) throw new Error(`no element with that label in the window of ${JSON.stringify(String(lastScan?.app ?? '').slice(0, 40))} that was read; nothing was sent (scan lists what is there)`);
+    if (!hit && (at.app || at.window !== undefined || at.id)) throw new Error(`no element with that label in the window of ${JSON.stringify(lastReadApp.slice(0, 40))} that was read${lastReadWhere.includes('under its sheet') ? ', nor in its sheet' : ''}; nothing was sent (scan lists what is there)`);
     if (!hit) throw new Error(`no element ${a.role ? `${a.role} ` : ''}${JSON.stringify(a.label)} in the front window (scan lists what is there)`);
-    return hit.ref;
+    return hit;
   }
   /** native core: the window that a label with `app` / `window` was looked up (and acted on) in, for the result: never an act in a window the result does not name */
-  const inWindow = (a: any): string => (gated && !a._target && lastScan && ((typeof a.app === 'string' && a.app) || (a.window !== undefined && a.window !== ''))
-    ? ` — in ${lastScan.where ?? `the window ${JSON.stringify(String(lastScan.window).replace(/[\u0000-\u001f]+/g, ' ').slice(0, 60))} of ${JSON.stringify(String(lastScan.app).slice(0, 40))}`}` : '');
+  const inWindow = (a: any, r: PrivateRead): string => (gated && !a._target && ((typeof a.app === 'string' && a.app) || (a.window !== undefined && a.window !== ''))
+    ? ` — in ${r.where ?? `the window ${JSON.stringify(String(r.window).replace(/[\u0000-\u001f]+/g, ' ').slice(0, 60))} of ${JSON.stringify(String(r.app).slice(0, 40))}`}` : '');
   /** native core: put the window's name on an error of an act that was addressed by label (its reason code stays first) */
   const naming = (e: unknown, where: string) => { if (where && e instanceof Error) e.message += where.replace(' — in ', ' (in ') + ')'; return e; };
   /** native core: does the scan row say that the element takes text? */
   const takesText = (el: AxEl) => /^(AX)?(TextField|TextArea|SearchField|SecureTextField|ComboBox)$/.test(el.r) || /SecureTextField|SearchField/.test(el.sr ?? '') || !!el.st?.includes('editable');
   /** what a step of a run script acted on by its ref (native core): `elementAct` = through the element's own action, which brings no window to the front */
-  type ActResult = { content: any[]; isError?: boolean; byRef?: string; elementAct?: boolean };
+  type ActResult = { content: any[]; isError?: boolean; byRef?: string; /** a label step: the handle of the element it acted on */ byHit?: Found; /** the window a label was acted in */ on?: { app: string; window: string }; elementAct?: boolean };
+  /** what an act on an element is made with: a private handle, else the element a ref names in the caller's scan */
+  const handleOf = (found: Found | null, ref: unknown): { el: AxEl; read: { app: string; window: string } } => found ? { el: found.el, read: found.read } : { el: refEl(String(ref ?? '')), read: callerScan! };
+  /** how a result names an element: the caller's ref, else (a label: no ref of a private read is ever printed) its role and label */
+  const roleAndName = (el: AxEl) => `${el.r.replace(/^AX/, '')} ${JSON.stringify((el.t || el.d || '').slice(0, 80))}`;
   /** set_value (and, on the native core, type addressed to an element): write into the element and read it back. */
   async function writeElement(a: any): Promise<ActResult> {
     const text = (t: string) => ({ type: 'text', text: t });
     if (!backend.axAct) throw new Error(AX_ONLY);
     if (typeof a.text !== 'string') throw new Error('set_value needs text');
-    let where = '';
-    if (!a.ref && a.label) { const ref = await resolveRef(a); where = inWindow(a); a = { ...a, ref }; }
-    const el = refEl(a.ref);
+    let where = '', found: Found | null = (a._hit as Found | undefined) ?? null;   // `_hit`: a run script's `type` after a label step
+    if (!found && !a.ref && a.label) { found = await lookUp(a); where = inWindow(a, found.read); if (!gated) a = { ...a, ref: found.ref }; }
+    const { el, read } = handleOf(found, a.ref);
+    const name = found && gated ? roleAndName(el) : String(a.ref);
     const insert = a.insert === true;
     if (insert && !gated) throw new Error('set_value insert:true (text at the caret, nothing cleared) is on the native core backend only: nothing was sent. Without it, set_value replaces the value and type writes at the caret.');
-    const r = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: insert ? 'insert' : 'set', value: a.text }).catch(e => { throw naming(e, where); });
-    const mine = gated && a._in_script ? { byRef: String(a.ref), elementAct: true } : {};
+    const r = await backend.axAct({ app: read.app, window: read.window, path: el.p, act: insert ? 'insert' : 'set', value: a.text }).catch(e => { throw naming(e, where); });
+    const mine = { ...(gated && a._in_script ? (found ? { byHit: found, elementAct: true } : { byRef: String(a.ref), elementAct: true }) : {}), ...(found ? { on: read } : {}) };
     // native core: the act was done and only the read afterwards was refused: never report that as a failed act (it would be repeated)
-    if (gated && r.note?.startsWith('read back failed')) return { content: [text(`${insert ? 'inserted' : 'set'} ${a.text.length} chars ${insert ? 'into' : 'on'} ${a.ref} — ${r.note}: scan and check before doing it again${where}`)], ...mine };
+    if (gated && r.note?.startsWith('read back failed')) return { content: [text(`${insert ? 'inserted' : 'set'} ${a.text.length} chars ${insert ? 'into' : 'on'} ${name} — ${r.note}: scan and check before doing it again${where}`)], ...mine };
     if (insert) {
       const back = r.v.includes(a.text) ? 'read back: the value holds the inserted text' : r.vc ? `read back: ${cutNote(r)}, so the inserted text cannot be checked there` : `read back: the inserted text is NOT in the value (${r.v.length} chars): scan and check before inserting again`;
-      return { content: [text(`inserted ${a.text.length} chars into ${a.ref} at the caret, nothing cleared — ${back}${where}`)], ...mine };
+      return { content: [text(`inserted ${a.text.length} chars into ${name} at the caret, nothing cleared — ${back}${where}`)], ...mine };
     }
     const okv = r.vc ? r.vc === [...a.text].length && a.text.startsWith(r.v) : r.v === a.text;   // a cut value: its beginning and its length
-    return { content: [text(okv ? `set ${a.ref} value (${a.text.length} chars) — read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ''}` : `set ${a.ref}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) — the field may reformat or refuse direct set; use fill_field instead`), ...(where ? [text(where.replace(/^ — /, ''))] : [])], ...(okv ? {} : { isError: true }), ...mine };
+    return { content: [text(okv ? `set ${name} value (${a.text.length} chars) — read back: matches${r.vc ? ` as far as it can be read (${cutNote(r)})` : ''}` : `set ${name}: read back DIFFERS (${r.vc ? cutNote(r) : `${r.v.length} chars`}) — the field may reformat or refuse direct set; use fill_field instead`), ...(where ? [text(where.replace(/^ — /, ''))] : [])], ...(okv ? {} : { isError: true }), ...mine };
   }
   async function act(a: any): Promise<ActResult> {
     const t0 = Date.now();
@@ -2091,7 +2128,7 @@ export function createDesktop(o: DesktopOptions) {
       case 'scan': {
         if (!backend.axScan) throw new Error(AX_ONLY);
         const ts = Date.now(); const tree = await backend.axScan({ app: a.app, window: a.window, ...(a._window_id ? { id: a._window_id as string } : {}), max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms }); const took = Date.now() - ts;
-        lastScan = { ...tree, at: Date.now() }; persist(axScanFile, lastScan);
+        callerScan = { ...tree, at: Date.now() }; persist(axScanFile, callerScan); callerRead = ++reads; lastReadApp = tree.app;
         const f = a.filter ?? {}; const q = typeof f.hasText === 'string' ? f.hasText.toLowerCase() : null;
         const rows = tree.els.map((el, i) => ({ el, i })).filter(({ el }) =>
           (f.interactive ? interactive(el) : true) && (f.role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().includes(String(f.role).toLowerCase().replace(/^ax/, '')) : true)
@@ -2107,11 +2144,11 @@ export function createDesktop(o: DesktopOptions) {
         else if (a.coordinate) {
           if (!ensureScan()) throw new Error('grab by coordinate needs a scan first (it picks the smallest scanned element containing the point)');
           const pt = toScreen(a.coordinate, g);
-          el = lastScan!.els.filter(e => e.w > 0 && e.h > 0 && pt.x >= e.x && pt.x <= e.x + e.w && pt.y >= e.y && pt.y <= e.y + e.h).sort((x, y) => x.w * x.h - y.w * y.h)[0];
+          el = callerScan!.els.filter(e => e.w > 0 && e.h > 0 && pt.x >= e.x && pt.x <= e.x + e.w && pt.y >= e.y && pt.y <= e.y + e.h).sort((x, y) => x.w * x.h - y.w * y.h)[0];
           if (!el) throw new Error(`no scanned element contains [${a.coordinate}]`);
         } else throw new Error('grab needs ref (from scan) or coordinate');
-        const live = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: 'get' });
-        const i = lastScan!.els.indexOf(el);
+        const live = await backend.axAct({ app: callerScan!.app, window: callerScan!.window, path: el.p, act: 'get' });
+        const i = callerScan!.els.indexOf(el);
         return { content: [text(JSON.stringify({ ref: refOf(el, i), role: live.r, subrole: live.sr || undefined, title: live.t, description: live.d || undefined, value: live.v, ...(live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {}), help: live.help || undefined,
           enabled: live.e, focused: live.f, ...(live.st ? { states: live.st } : {}), children: live.n, center_px: centerPx(live, g), size_px: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }, null, 1))] };
       }
@@ -2133,8 +2170,10 @@ export function createDesktop(o: DesktopOptions) {
         const f = a.filter ?? {}; const q = typeof f.hasText === 'string' && f.hasText ? f.hasText.toLowerCase() : null;
         const role = f.role ? String(f.role).toLowerCase().replace(/^ax/, '') : null;
         if (backend.axScan) {
+          const ownScan = !(gated && a._private === true);   // native core: a look-up by the verbs surface (find by text, wait for text) is a private read: no ref reaches it
+          if (!ownScan) reads++;   // counted before it is made: the core may hold it even when its answer is lost
           const ts = Date.now(); const tree = await backend.axScan({ app: a.app, window: a.window, ...(a._how ? { how: a._how } : {}), max: a.max ?? 250, depth: a.depth ?? 12, budget_ms: a.budget_ms });
-          lastScan = { ...tree, at: Date.now() }; persist(axScanFile, lastScan);
+          if (ownScan) { callerScan = { ...tree, at: Date.now() }; persist(axScanFile, callerScan); callerRead = ++reads; } lastReadApp = tree.app;
           const rows = tree.els.map((el, i) => ({ el, i })).filter(({ el }) =>
             (f.interactive ? interactive(el) : true) && (role ? `${el.r} ${el.sr ?? ''}`.toLowerCase().includes(role) : true)
             && (q ? `${el.t}\n${el.d}\n${secure(el) ? '' : el.v}`.toLowerCase().includes(q) : true) && (a.include_hidden ? true : el.w > 0 && el.h > 0)).map(({ el, i }) => verbRow(el, i, g));
@@ -2164,7 +2203,7 @@ export function createDesktop(o: DesktopOptions) {
         }
         if (!backend.axAct) throw new Error('grab of an element needs the accessibility tree, which this backend does not have (grab a window address from scan, or use screenshot)');
         const el = refEl(a.ref);
-        const live = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: 'get' });
+        const live = await backend.axAct({ app: callerScan!.app, window: callerScan!.window, path: el.p, act: 'get' });
         const [cx, cy] = centerPx(live, g); const sec = secure(live);
         return { content: [text(JSON.stringify({ ref: a.ref, role: live.r.replace(/^AX/, ''), ...(live.sr ? { sub: live.sr.replace(/^AX/, '') } : {}), name: live.t || live.d || '', ...(live.d && live.t && live.d !== live.t ? { description: live.d } : {}),
           value: sec ? '(hidden: secure field)' : live.v, ...(live.vc ? { value_note: cutNote(live), value_truncated: true, value_chars: live.vc } : {}), ...(live.help ? { help: live.help } : {}), enabled: live.e, focused: !!live.f, ...(live.st ? { states: live.st } : {}), children: live.n, at: [cx, cy], size: [Math.round(live.w / g.f), Math.round(live.h / g.f)] }))] };
@@ -2186,7 +2225,7 @@ export function createDesktop(o: DesktopOptions) {
     const hold = typeof a._hold === 'function' ? a._hold as (point?: Pt, partial?: boolean) => Promise<void> : null;
     if (hold && a.ref && !a.coordinate && /_click$/.test(a.action) && !refEl(a.ref).e) throw new CoreRefusal('disabled: the element is disabled; scan again or choose another', 'disabled');   // said first: nothing is focused for it
     if (hold) await hold(/^(left_click|right_click|middle_click|double_click|triple_click|mouse_move|left_click_drag|scroll|fill_field)$/.test(a.action)
-      ? (a.coordinate ? toScreen(a.coordinate, g) : a.ref ? toScreen(centerPx(refEl(a.ref), g), g) : undefined) : undefined, a._partial === true);
+      ? (a.coordinate ? toScreen(a.coordinate, g) : a.ref ? toScreen(centerPx(refEl(a.ref), g), g) : undefined) : undefined);
     await frontGuard(a);
     await preflightGate(a, g);   // 0.15: after every gate above, before the native call (only an addressed verb action carries `_bind`)
     switch (a.action) {
@@ -2220,7 +2259,7 @@ export function createDesktop(o: DesktopOptions) {
         const named = target ? `${a.action} on ${target.r.replace(/^AX/, '')} ${JSON.stringify((target.t || target.d || '').slice(0, 80))} [${a.ref}]` : '';
         // native core, inside a run script: `click e1` is the element's own action (no coordinates, so no coordinates scope; under a sheet the core answers for the element)
         if (target && a._in_script && a.action === 'left_click' && backend.axAct) {
-          const r = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: target.p, act: 'press' });
+          const r = await backend.axAct({ app: callerScan!.app, window: callerScan!.window, path: target.p, act: 'press' });
           return { ...(await after(`${named} via ${r.note}`)), byRef: String(a.ref), elementAct: true };
         }
         const p = a.coordinate ? toScreen(a.coordinate, g) : a.ref ? toScreen(centerPx(refEl(a.ref), g), g) : await backend.cursor();
@@ -2295,13 +2334,15 @@ export function createDesktop(o: DesktopOptions) {
       }
       case 'press': {
         if (!backend.axAct) throw new Error(AX_ONLY);
-        let where = '';
-        if (!a.ref && a.label) { const ref = await resolveRef(a); where = inWindow(a); a = { ...a, ref }; }   // 0.14: press by role + label (a fresh scan of the front window when needed)
-        const el = refEl(a.ref);
-        const r = await backend.axAct({ app: lastScan!.app, window: lastScan!.window, path: el.p, act: 'press' }).catch(e => { throw naming(e, where); });
-        if (!r.ok) { const [cx, cy] = centerPx(el, g); const p = toScreen([cx, cy], g); await backend.click(p, 'left', 1); await verifyAt(p, 'press'); return after(`pressed ${a.ref} by clicking its center (${r.note})`); }
-        const pressed = await after(`pressed ${a.ref} (${el.r.replace(/^AX/, '')} ${JSON.stringify(el.t || el.d)}) via ${gated ? r.note : 'AXPress'}${where}`);
-        return gated && a._in_script ? { ...pressed, byRef: String(a.ref), elementAct: true } : pressed;
+        let where = '', found: Found | null = null;
+        if (!a.ref && a.label) { found = await lookUp(a); where = inWindow(a, found.read); if (!gated) a = { ...a, ref: found.ref }; }   // 0.14: press by role + label (a fresh read of the window)
+        const { el, read } = handleOf(found, a.ref);
+        const r = await backend.axAct({ app: read.app, window: read.window, path: el.p, act: 'press' }).catch(e => { throw naming(e, where); });
+        const name = found && gated ? roleAndName(el) : String(a.ref);
+        if (!r.ok) { const [cx, cy] = centerPx(el, g); const p = toScreen([cx, cy], g); await backend.click(p, 'left', 1); await verifyAt(p, 'press'); return after(`pressed ${name} by clicking its center (${r.note})`); }
+        const pressed = await after(`pressed ${found && gated ? name : `${a.ref} (${el.r.replace(/^AX/, '')} ${JSON.stringify(el.t || el.d)})`} via ${gated ? r.note : 'AXPress'}${where}`);
+        const on = found ? { on: read } : {};
+        return gated && a._in_script ? { ...pressed, ...on, ...(found ? { byHit: found } : { byRef: String(a.ref) }), elementAct: true } : { ...pressed, ...on };
       }
       case 'set_value': return writeElement(a);
       case 'hotkey': { const combo = hotkeyFor(a.name, platformOf(a)); await backend.key(combo); return after(`hotkey ${a.name} = ${combo}`); }
@@ -2341,11 +2382,11 @@ export function createDesktop(o: DesktopOptions) {
         const hb = me ? setInterval(() => { try { const l = readLease(); if (l && l.holder === me) writeLease(me, leaseTtlMs, l.since); } catch { /* best effort */ } }, Math.max(2000, Math.floor(leaseTtlMs / 4))) : null;
         let focusSet = false; const FOCUSING = /^(left_click|right_click|middle_click|double_click|triple_click|left_click_drag|focus_window|launch|menu|hotkey|press|fill_field|shortcut|osa|macshortcut|guest_focus)$/;
         // native core: the element the last by-ref step acted on. A following `type` with no ref is for THAT element and never for whatever is in front.
-        let onElement: { verb: string; ref: string; scan: unknown; moved?: string } | null = null;
+        let onElement: { verb: string; what: string; ref?: string; hit?: Found; read: number; moved?: string } | null = null;
         // native core: A SCRIPT HAS ONE TARGET. From the first line that names an application or uses a ref, that window is the script's: an element line is addressed to it, a line that goes to "whatever is in
         // front" is sent only after the window was made the front one and the core's answer says so. Only another scan, `focus` or `launch` names a new one.
         const core = gated ? backend as NativeCoreBackend : null;
-        let target: ScriptWindow | null = null, before = 0, lastElement = false;
+        let target: ScriptWindow | null = null, before = 0, lastElement = false, elementLines = 0;
         const notes = new Map<number, string[]>();   // step number → what its result line says about the window
         const note = (n: number, t: string) => { const l = notes.get(n) ?? []; if (!l.includes(t)) notes.set(n, [...l, t]); };
         const called = (t: ScriptWindow) => `${t.app.slice(0, 40)}${t.title ? ` ${JSON.stringify(t.title.replace(/[\u0000-\u001f]+/g, ' ').slice(0, 60))}` : ''}`;
@@ -2383,18 +2424,16 @@ export function createDesktop(o: DesktopOptions) {
             try {
               await dialogGate(action);   // the dialog watchdog, the stop file, the lease and the failsafe all run INSIDE act() for every step — a script cannot skip them
               if (core) await start(step.n);
-              let enter = false;   // `type enter` after a by-ref step: the text goes into the element, then Return to the script's window
+              let enter = false;   // `type enter` after a by-ref step: the text goes into the element; a Return cannot be addressed to it, so the script stops before the Return
               if (onElement && action === 'type' && !args.ref) {
-                const after = `type after ${onElement.verb} ${onElement.ref}`;
+                const after = `type after ${onElement.verb} ${onElement.what}`;
                 if (onElement.moved) throw new Error(`${after} and ${onElement.moved}: the focus may be elsewhere; give a ref or use set_value. Nothing was typed.`);
-                if (onElement.scan !== lastScan) throw new Error(`${after}: the window was scanned again since; give a ref or use set_value. Nothing was typed.`);
-                if (!takesText(refEl(onElement.ref))) throw new Error(`${after}: the element takes no text; give a ref or use set_value`);
-                args.ref = onElement.ref;
-                if (target) {
-                  if (backend.name.startsWith('macos') && /[\r\n]$/.test(String(args.text)) && String(args.text).replace(/[\r\n]+$/, '')) { args.text = String(args.text).replace(/[\r\n]+$/, ''); enter = true; }
-                  if (args.press_enter === true) enter = true;
-                  if (enter) delete args.press_enter;
-                }
+                if (onElement.read !== reads) throw new Error(`${after}: the window was scanned again since; give a ref or use set_value. Nothing was typed.`);
+                if (!takesText(handleOf(onElement.hit ?? null, onElement.ref).el)) throw new Error(`${after}: the element takes no text; give a ref or use set_value`);
+                if (onElement.hit) args._hit = onElement.hit; else args.ref = onElement.ref;
+                if (backend.name.startsWith('macos') && /[\r\n]$/.test(String(args.text)) && String(args.text).replace(/[\r\n]+$/, '')) { args.text = String(args.text).replace(/[\r\n]+$/, ''); enter = true; }
+                if (args.press_enter === true) enter = true;
+                if (enter) delete args.press_enter;
               }
               // native core: what this line is, and what that asks of the script's window
               let kind: 'read' | 'scan' | 'name' | 'element' | 'front' = 'read';
@@ -2402,7 +2441,7 @@ export function createDesktop(o: DesktopOptions) {
               if (core) {
                 kind = /^(screenshot|shot|zoom|wait)$/.test(action) || (action === 'menu' && !backend.menuInvoke) || (action === 'shortcut' && !backend.shortcutSet) ? 'read'
                   : action === 'scan' ? 'scan' : action === 'focus_window' || action === 'launch' ? 'name'
-                  : action === 'press' || action === 'set_value' || (action === 'left_click' && args.ref && !args.coordinate) || (action === 'type' && args.ref) ? 'element' : 'front';
+                  : action === 'press' || action === 'set_value' || (action === 'left_click' && args.ref && !args.coordinate) || (action === 'type' && (args.ref || args._hit)) ? 'element' : 'front';
                 if (args.ref && !target && ensureScan()) take(await scanned(), step.n);
                 const t = target as ScriptWindow | null;
                 if (t && (kind === 'element' || kind === 'front')) {
@@ -2412,7 +2451,7 @@ export function createDesktop(o: DesktopOptions) {
                   }
                   if (kind === 'element') {
                     const w = (await core.holdWindow(t, { bring: false })).w; target = w;
-                    extra = { _target: w, _element: true, ...(enter ? { _hold: holder(step.n) } : {}) };   // with a Return to follow, nothing is written unless the window can be in front
+                    extra = { _target: w, _element: true };
                   } else extra = { _hold: holder(step.n), _focus_set: true };
                 } else if (t && kind === 'scan' && !args.app && args.window === undefined && !(await core.frontIsOf(t))) {
                   extra = t.id ? { _window_id: t.id } : { app: t.app };   // a bare scan reads the script's window, not another application's
@@ -2420,23 +2459,42 @@ export function createDesktop(o: DesktopOptions) {
               }
               // rc2: typing steps keep the front-window guard inside a script (expect_front is checked at every one; before the script's own first focusing step the cold / warm rule applies)
               const stepArgs = { screenshot: false, ...(fixedMode ? { settle_ms: 150 } : {}), _in_script: true, _focus_set: focusSet, ...(a.expect_front ? { expect_front: a.expect_front } : {}), ...(!fillZoom ? { _no_zoom: true } : {}) };
-              const r = await act({ ...stepArgs, ...args, ...extra });
+              const send = () => act({ ...stepArgs, ...args, ...extra });
+              if (core && kind === 'element') elementLines++;
+              const retry = !!core && kind === 'element' && elementLines === 1 && !!target;   // the script's first element line, and only it
+              let r: ActResult;
+              try { r = await send(); }
+              catch (e) {
+                // the core refused the line `covered`, so nothing of it was sent: the script's window is asked to the front once and the line is sent once more
+                if (!retry || !(e instanceof CoreRefusal) || e.code !== 'covered' || unknownOutcome(e.message)) throw e;
+                const t = target as ScriptWindow | null;
+                audit({ action, via: 'script', ms: Date.now() - t1, ok: false, ...coreFields(coreClient?.current()), err_class: 'covered', error: auditError(e.message, e) });
+                await dialogGate(action);
+                if (!(await core!.bringOnce(t!))) throw new CoreRefusal(`covered: the script's window (${called(t!)}) is behind another application and could not be brought forward; nothing was sent`, 'covered');
+                audit({ action: 'focus_window', via: 'script', ms: 0, ok: true, ...coreFields(coreClient?.current()) });
+                note(step.n, `it was covered: ${called(t!)} was brought to the front and the line sent once more`);
+                r = await send();
+              }
+              if (core && args.label && r.byHit) {   // which of the two a label was found in, when a sheet is open on the script's window
+                if (r.byHit.read.sheetOf) note(step.n, 'found in the sheet of the window');
+                else if (r.byHit.read.where?.includes('under its sheet')) note(step.n, 'found in the window under its sheet');
+              }
               if (!r.elementAct && (FOCUSING.test(action) || (action === 'key' && !keyNeedsGuard(args.text)))) focusSet = true;   // an element action brings nothing to the front: it is no focusing step
               if (r.isError) throw new Error(r.content?.[0]?.text ?? 'failed');
-              if (r.byRef) { if (action !== 'type') onElement = { verb: step.display.split(' ')[0], ref: r.byRef, scan: lastScan }; }
+              if (r.byRef || r.byHit) { if (action !== 'type') onElement = { verb: step.display.split(' ')[0], what: r.byRef ?? roleAndName(r.byHit!.el), ...(r.byHit ? { hit: r.byHit } : { ref: r.byRef }), read: reads }; }
               else if (/^(left_click|right_click|middle_click|double_click|triple_click|left_click_drag|focus_window|launch|fill_field)$/.test(action)) onElement = null;   // the script named another target
               else if (onElement && /^(key|hotkey|menu|shortcut|osa|macshortcut)$/.test(action)) onElement.moved = `${action === 'osa' ? 'an' : 'a'} ${action} step`;
-              if (enter && !r.isError) {
-                const k = await act({ ...stepArgs, action: 'key', text: 'Return', _focus_set: true, _hold: holder(step.n), _partial: true });
-                if (k.isError) throw new Error(k.content?.[0]?.text ?? 'failed');
-                if (onElement) onElement.moved = 'a key step';
+              if (enter) {
+                // the core offers no Return addressed to an element (an element action presses, sets or inserts), and a key goes to whatever holds the focus: none is sent
+                const el = handleOf((args._hit as Found | undefined) ?? null, args.ref).el, unread = /read back failed|is NOT in the value/.test(String(r.content?.[0]?.text ?? ''));
+                throw new CoreRefusal(`no_element_return: the Return key could not be addressed to ${el.r.replace(/^AX/, '')} ${JSON.stringify((el.t || el.d || '').slice(0, 80))}; ${unread ? 'the text was sent to the element but reading it back did not show it (scan and check)' : 'the text was entered'}, Return was not sent`, 'no_element_return');
               }
               if (core) {
-                if (action === 'scan' && (target || args.app || args.window !== undefined)) take(await scanned(), step.n, lastScan?.where);
+                if (action === 'scan' && (target || args.app || args.window !== undefined)) take(await scanned(), step.n, callerScan?.where);
                 else if (action === 'focus_window') { const f = core.lastFocused(); if (f) take(f, step.n); }
                 else if (action === 'launch') take({ id: null, app: String(args.app), pid: null, title: '' }, step.n);
                 else if (!target && (kind === 'front' || kind === 'element')) before++;
-                if (kind === 'front' || kind === 'element') lastElement = kind === 'element' && !enter;
+                if (kind === 'front' || kind === 'element') lastElement = kind === 'element';
               }
               const frames: Frame[] = []; let t: string | undefined;
               for (const c of r.content ?? []) { if (c.type === 'image') { const png = Buffer.from(c.data, 'base64'); frames.push({ png, ...pngWH(png) }); } else if (t === undefined && /^(scan|grab)$/.test(action)) t = c.text; }
@@ -2597,7 +2655,8 @@ export function createDesktop(o: DesktopOptions) {
       if (gated && !/^(scan|verb_scan|focus_window|press|set_value|verb_gate|verb_refuse)$/.test(a.action)) (backend as NativeCoreBackend).forgetList();
       const r = await act(a);
       if (gated && !r.isError) {
-        if (a.action === 'press' || a.action === 'set_value' || (a.action === 'type' && byElement(a))) elementSeen = lastScan ? { app: lastScan.app, title: lastScan.window } : null;
+        const on = r.on ?? callerScan;
+        if (a.action === 'press' || a.action === 'set_value' || (a.action === 'type' && byElement(a))) elementSeen = on ? { app: on.app, title: on.window } : null;
         else if (a.action !== 'run' && (!READ_ONLY_ACTIONS.test(a.action) || a.action === 'screenshot')) elementSeen = null;
       }
       if (a._pre?.out && !r.isError) r.content = [...r.content, { type: 'text', text: `preflight: ${JSON.stringify(a._pre.out)}` }];
@@ -2764,7 +2823,7 @@ const SHAPE = {
 /** Every parameter name the tool takes (0.13: an argument outside this set is reported, not silently dropped — field #89 `title`, #90 `pressEnter`). */
 export const DESKTOP_PARAMS: readonly string[] = Object.keys(SHAPE);
 /** Arguments of the internal verb_* read actions (0.15): accepted by handle(), not part of the MCP schema of the `desktop` tool. */
-const INTERNAL_PARAMS: readonly string[] = ['windows_too', 'win_id', '_bind', 'chars'];
+const INTERNAL_PARAMS: readonly string[] = ['windows_too', 'win_id', '_bind', '_private', 'chars'];
 
 /** Argument names models use that are not ours → ours (field #89 `title`, #90 `pressEnter`). */
 const ARG_ALIASES: Record<string, string> = { pressEnter: 'press_enter', pressReturn: 'press_enter', press_return: 'press_enter', submit: 'press_enter', windowTitle: 'title', window_title: 'title',

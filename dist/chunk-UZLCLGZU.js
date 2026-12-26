@@ -341,6 +341,7 @@ var NativeCoreClient = class {
   }
 };
 var versionRefusal = (v) => new CoreRefusal(`the desktop core speaks protocol version ${/^\d{1,6}$/.test(String(v)) || v === void 0 ? String(v) : "unknown"}; this package speaks version ${NATIVE_CORE_PROTOCOL_VERSION}. Nothing else was sent: update the core or the package.`, "version");
+var CORE_STALE_REF = "stale: that element is not from the current scan of the desktop core; scan again. Nothing was sent.";
 function nativeCoreBackend(apps, o = {}) {
   const env = o.env ?? process.env;
   const platform = o.platform ?? process.platform;
@@ -364,6 +365,18 @@ function nativeCoreBackend(apps, o = {}) {
   const asTarget = (w) => ({ id: w.id, app: w.app, pid: w.pid ?? null, title: w.title ?? "" });
   let lastFocus = null;
   const appName = (s) => s.toLowerCase().replace(/\.app$/, "");
+  const isTarget = (w, t) => !w.own && w.id === t.id && w.app === t.app && (w.pid ?? null) === t.pid;
+  const whichOf = (t) => `${t.app.slice(0, 40)}${t.title ? ` ${JSON.stringify(t.title.replace(/[\u0000-\u001f]+/g, " ").slice(0, 60))}` : ""}`;
+  const gone = (t, tail) => new CoreRefusal(`no_target: the script's window (${whichOf(t)}) is gone; ${tail}`, "no_target");
+  const TOKEN_ENDED = ["stopped", "revoked", "expired", "bad_token"];
+  const focusAsked = async (w) => {
+    try {
+      await act("windowAction", { action: "focus", windowId: w.id });
+    } catch (e) {
+      if (e instanceof CoreRefusal && e.code === "not_front" && !e.message.startsWith(`not_front: ${CORE_UNKNOWN_OUTCOME}`)) throw new CoreRefusal(`not_front: the window (${whichOf(asTarget(w))}) was not brought to the front; nothing was sent`, "not_front");
+      throw e;
+    }
+  };
   const findWindow = (r, target, title) => {
     const t = target.toLowerCase(), has = (w) => !title || (w.title ?? "").toLowerCase().includes(title.toLowerCase());
     const rows = r.windows.filter((w) => !w.own);
@@ -458,7 +471,7 @@ function nativeCoreBackend(apps, o = {}) {
       const w = findWindow(await roster(), target, opts?.title);
       if (!w) throw new Error(`no window matches ${JSON.stringify(target)}${opts?.title ? ` with the title ${JSON.stringify(opts.title)}` : ""} (the desktop core's window list)`);
       lastFocus = null;
-      await act("windowAction", { action: "focus", windowId: w.id });
+      await focusAsked(w);
       lastFocus = asTarget(w);
     },
     lastFocused: () => lastFocus,
@@ -475,11 +488,26 @@ function nativeCoreBackend(apps, o = {}) {
       const f = front(await roster());
       return !!f && !f.own && appName(f.app) === appName(t.app) && (t.pid === null || (f.pid ?? null) === t.pid);
     },
+    async bringOnce(t) {
+      const stillThere = async () => {
+        if (!(await roster()).windows.some((w) => isTarget(w, t))) throw gone(t, "nothing was sent");
+      };
+      await stillThere();
+      try {
+        await act("windowAction", { action: "focus", windowId: t.id });
+      } catch (e) {
+        if (e instanceof CoreRefusal && (TOKEN_ENDED.includes(e.code) || /^(needs_approval$|approval_)/.test(e.code))) throw e;
+        await stillThere();
+        return false;
+      }
+      await stillThere();
+      return true;
+    },
     async holdWindow(t, h = {}) {
       const tail = h.partial ? "the rest of this line was not sent" : "nothing was sent";
-      const which = `${t.app.slice(0, 40)}${t.title ? ` ${JSON.stringify(t.title.replace(/[\u0000-\u001f]+/g, " ").slice(0, 60))}` : ""}`;
+      const which = whichOf(t);
       const no = (code) => new CoreRefusal(`${code}: the script's window (${which}) is not in front and could not be brought there; ${tail}`, code);
-      const same = (w2) => !w2.own && w2.id === t.id && w2.app === t.app && (w2.pid ?? null) === t.pid;
+      const same = (w2) => isTarget(w2, t);
       let r = await roster();
       let w;
       if (t.id !== null) w = r.windows.find(same);
@@ -492,7 +520,7 @@ function nativeCoreBackend(apps, o = {}) {
           r = await roster();
         }
       }
-      if (!w) throw h.bring === false ? new CoreRefusal(`no_target: the script's window (${which}) is gone; ${tail}`, "no_target") : no("no_target");
+      if (!w) throw t.id !== null || h.bring === false ? gone(t, tail) : no("no_target");
       const found = w.id, now = t.id !== null ? t : asTarget(w);
       if (h.bring === false) return { w: now, brought: false };
       let brought = false;
@@ -512,10 +540,10 @@ function nativeCoreBackend(apps, o = {}) {
           if (r.front === found || i >= 3 || code !== "not_front") break;
           await new Promise((res) => setTimeout(res, 150));
         }
-        if (r.front !== found) throw no(code);
+        if (r.front !== found) throw r.windows.some((x) => x.id === found && !x.own) ? no(code) : gone(now, tail);
       }
       const at = r.windows.findIndex((x) => x.id === found && !x.own);
-      if (at < 0) throw no("no_target");
+      if (at < 0) throw gone(now, tail);
       w = r.windows[at];
       if (h.point) {
         const p = h.point, holds = (x) => p.x >= x.at[0] && p.x < x.at[0] + x.size[0] && p.y >= x.at[1] && p.y < x.at[1] + x.size[1];
@@ -640,9 +668,44 @@ function nativeCoreBackend(apps, o = {}) {
       fresh = null;
       const hit = await pickWindow({ ...q, focus: true }, prior);
       lastFocus = null;
-      await act("windowAction", { action: "focus", windowId: hit.w.id });
+      await focusAsked(hit.w);
       lastFocus = asTarget(hit.w);
       return hit.pick ?? named(hit.w);
+    };
+    b.sheetFor = async (q) => {
+      if (!q.id && !q.app) return null;
+      const a = (q.app ?? "").toLowerCase();
+      const plain = await roster();
+      const row = q.id ? plain.windows.find((w) => !w.own && w.id === q.id) : void 0;
+      if (q.id && !row) return null;
+      const ofIt = (r) => row ? r.windows.filter((w) => !w.own && w.app === row.app && (w.pid ?? null) === (row.pid ?? null)) : matching(r, a, "");
+      const rows = ofIt(plain);
+      if (rows.length < 2 || !row && !rows.every((w) => w.app.toLowerCase() === a)) return null;
+      const marked = await mainRoster();
+      if (!marked) return null;
+      const now = ofIt(marked);
+      const under = (w) => now.find((x) => x !== w && x.id === w.sheet_of && x.app === w.app && (x.pid ?? null) === (w.pid ?? null));
+      if (!now.some((w) => under(w))) return null;
+      let target;
+      if (row) target = now.find((w) => w.id === row.id);
+      else if (q.window !== void 0 && q.window !== "") target = (await pickWindow({ app: q.app, window: q.window }, null))?.w;
+      else {
+        const root = (w) => {
+          let x = w;
+          for (let i = 0; i < 4 && under(x); i++) x = under(x);
+          return x;
+        };
+        const mains = now.filter((w) => w.main === true), roots = now.filter((w) => !under(w));
+        target = mains.length === 1 ? root(mains[0]) : roots.length === 1 ? roots[0] : void 0;
+      }
+      if (!target) return null;
+      const sheets = now.filter((w) => under(w)?.id === target.id);
+      if (!sheets.length) return null;
+      if (sheets.length > 1) {
+        if (row) return null;
+        throw listing({ app: q.app }, "", appKey(marked, a), "", now);
+      }
+      return { sheet: { id: sheets[0].id }, under: { id: target.id, app: target.app, title: target.title ?? "" } };
     };
     b.axScan = async (q) => {
       const t0 = Date.now();
@@ -667,7 +730,7 @@ function nativeCoreBackend(apps, o = {}) {
     };
     b.axAct = async (q) => {
       const s = scan, [n, i] = q.path ?? [];
-      if (!s || n !== s.n || !s.refs[i]) throw new CoreRefusal("stale: that element is not from the current scan of the desktop core; scan again. Nothing was sent.", "stale");
+      if (!s || n !== s.n || !s.refs[i]) throw new CoreRefusal(CORE_STALE_REF, "stale");
       if (q.act !== "get" && !s.els[i].e) throw new CoreRefusal("disabled: the element is disabled; scan again or choose another", "disabled");
       const at = { ref: s.refs[i], state_id: s.stateId };
       const read = async () => {
@@ -697,6 +760,7 @@ export {
   readCoreToken,
   unreadableAnswer,
   NativeCoreClient,
+  CORE_STALE_REF,
   nativeCoreBackend
 };
-//# sourceMappingURL=chunk-KZRIGSAX.js.map
+//# sourceMappingURL=chunk-UZLCLGZU.js.map

@@ -24,6 +24,26 @@ process.on('exit', () => { fs.rmSync(ROOT, { recursive: true, force: true }); })
 let seq = 0;
 const folder = () => { const d = path.join(ROOT, `d${++seq}`); fs.mkdirSync(d, { mode: 0o700 }); return d; };
 
+// TWO FAKE MODES, and the whole file is run against both (NCT_CORE=old for the second run):
+//   new (the default): a core that confirms a focus (`not_front` when the window cannot be shown in front), refuses `covered` for an element under another application's window or under a sheet,
+//     and marks a sheet in the window list asked with `main: true` (`sheet_of` on the sheet's row, `has_sheet` on its window's)
+//   old: a focus answers done whether or not anything came to the front, no `covered` for it, and no sheet marks
+const CORE_MODE = process.env.NCT_CORE === 'old' ? 'old' : 'new';
+/** what a window list may carry: without `main: true` none of the marks; a core of the old kind marks no sheet */
+function marksOf(mode, req, out) {
+  const rows = req.op === 'roster' && out?.result?.result?.windows;
+  if (!Array.isArray(rows)) return out;
+  const marked = req.args?.main === true, parents = new Set(rows.map(w => w?.sheet_of).filter(Boolean));
+  const windows = rows.map(w => {
+    if (!w || typeof w !== 'object') return w;
+    const x = { ...w };
+    if (!marked) delete x.main;
+    if (!marked || mode === 'old') { delete x.sheet_of; delete x.has_sheet; }
+    else if (parents.has(x.id)) x.has_sheet = true;
+    return x;
+  });
+  return { result: { ...out.result, result: { ...out.result.result, windows } } };
+}
 const TOKEN = `ncg1.aaaaaaaaaaaa.${'b'.repeat(43)}`;
 const win = (id, app, title, at, size, o = {}) => ({ id: `x11:${id}`, app, title, pid: 4000 + (id % 100), at, size, layer: 0, focused: false, minimized: false, own: false, ambiguous: false, ...o });
 const ROSTER = { displays: [{ x: 0, y: 0, w: 1280, h: 800 }], front: 'x11:6291457', count: 3, windows: [
@@ -49,6 +69,7 @@ class FakeCore {
   protocol = 1;
   replyVersion = 1;
   typedValue = 'hello';
+  mode = CORE_MODE;
   twist = () => undefined;
   conns = new Set();
   server = net.createServer((c) => {
@@ -82,7 +103,7 @@ class FakeCore {
   }
   handle(c, conn, req) {
     this.requests.push({ ...req, conn });
-    const t = this.twist(req, conn);
+    const t = marksOf(this.mode, req, this.twist(req, conn));
     if (t === 'close') { c.destroy(); return; }
     if (t === 'silent') return;
     const reply = (o) => JSON.stringify({ v: this.replyVersion, id: req.id, ...o }) + '\n';
@@ -831,7 +852,9 @@ const err = (code, message, data) => ({ error: { code, message, ...(data ? { dat
 const rosterOf = (windows, front = windows[0].id) => ({ result: { intent: 'i', result: { displays: ROSTER.displays, front, count: windows.length, windows } } });
 const treeOf = (rows) => ({ result: { intent: 'i', result: { ...TREE, rows } } });
 /** another application is in front of the window that was scanned */
-const mailerInFront = (r) => (r.op === 'roster' ? rosterOf(ROSTER.windows, 'x11:6291458') : undefined);
+/** the Mailer in front and nothing can change that: a core of the new kind says `not_front` to a focus, an old one says done */
+const mailerInFront = (r) => (r.op === 'roster' ? rosterOf(ROSTER.windows, 'x11:6291458')
+  : CORE_MODE === 'new' && r.op === 'act' && r.args.verb === 'windowAction' ? { error: { code: 'not_front', message: 'the window did not come to the front' } } : undefined);
 const sent = (verb) => core.ops().filter(r => r.args.verb === verb).map(r => r.args.args);
 
 await check('1: with another application in front, an element action goes to the core without allow_front_change; synthetic input is still refused', async () => {
@@ -1336,7 +1359,7 @@ await check('1.3: the element takes no text, or a key / a new scan came between:
     ['press e1\ntype INVENTED-q7', {}, /type after press e1: the element takes no text; give a ref or use set_value/],
     ['click e2\nkey Tab\ntype INVENTED-q7', {}, /not_front: the script's window \(Editor "Notes draft"\) is not in front and could not be brought there; nothing was sent/],
     ['click e2\nscan\ntype INVENTED-q7', {}, /type after click e2: the window was scanned again since/],
-    ['click e2\ntype enter -- INVENTED-q7', {}, /not_front: the script's window .* is not in front/],
+    ['click e2\ntype enter -- INVENTED-q7', {}, /no_element_return: the Return key could not be addressed to TextField "Subject"; the text was entered, Return was not sent/],
     ['click e2\ntype a\nkey Return', {}, /not_front: the script's window .* is not in front/],
   ]) {
     const { d } = await behind();
@@ -1344,7 +1367,7 @@ await check('1.3: the element takes no text, or a key / a new scan came between:
     const r = await script(d, src, extra);
     assert.equal(r.isError, true, `${src}: ${text(r)}`);
     assert.match(text(r), say, src);
-    assert.ok(typed().slice(m).every(a => a.ref === 'e2' && a.text === 'a'), `${src}: ${JSON.stringify(typed().slice(m))}`);
+    assert.ok(typed().slice(m).every(a => a.ref === 'e2' && (a.text === 'a' || src.includes('type enter'))), `${src}: ${JSON.stringify(typed().slice(m))}`);
     if (src.endsWith('Return')) assert.equal(keys().length, k, 'Return went to the front window');
     assert.doesNotMatch(text(r), /INVENTED-q7/);
     await d.close();
@@ -1595,22 +1618,42 @@ await check('10.3: a pick with no app directly after one application\'s list rea
 // ── 0.16.3 step 2: a run script has ONE target window ──
 /** a desktop that behaves like one: a point click raises the window under the point, the core's focus verb raises a window, an element action raises nothing. The list is front first.
  *  `reached` = for every input, the application it reached */
-const desk = () => {
-  const st = { windows: [win(6291458, 'Mailer', 'Inbox', [400, 200], [500, 400]), win(6291457, 'Editor', 'Notes', [100, 100], [600, 400])], refuse: null, deaf: false, steal: false, read: '', reached: [], after: null };
-  const raise = (id) => { const i = st.windows.findIndex(w => w.id === id); if (i > 0) st.windows.unshift(...st.windows.splice(i, 1)); };
+const desk = (mode = CORE_MODE) => {
+  core.mode = mode;
+  const st = { mode, windows: [win(6291458, 'Mailer', 'Inbox', [400, 200], [500, 400]), win(6291457, 'Editor', 'Notes', [100, 100], [600, 400])], refuse: null, deaf: false, steal: false, read: '', readId: '', reached: [], after: null,
+    main: null, rowsOf: {}, stuck: false, refused: [], answer: null, strict: false, sheetBlocks: true, state: 's1-0badcafe', nReads: 0, acted: [] };
+  const lift = (id) => { const i = st.windows.findIndex(w => w.id === id); if (i > 0) st.windows.unshift(...st.windows.splice(i, 1)); };
+  const raise = (id) => { lift(id); for (const s of st.windows.filter(w => w.sheet_of === id).reverse()) lift(s.id); };   // a window's sheet stays in front of it
+  const rowsOf = (id) => st.rowsOf[id] ?? TREE.rows;
+  const inside = (w, [x, y]) => x >= w.at[0] && x < w.at[0] + w.size[0] && y >= w.at[1] && y < w.at[1] + w.size[1];
+  /** a core of the new kind: an element under another application's window, or under its window's sheet, is not acted on */
+  const covered = (id, ref) => {
+    const i = st.windows.findIndex(w => w.id === id), row = rowsOf(id).find(r => r.ref === ref);
+    return i >= 0 && !!row && ((st.sheetBlocks && st.windows.some(w => w.sheet_of === id && w.pid === st.windows[i].pid)) || st.windows.slice(0, i).some(w => w.app !== st.windows[i].app && inside(w, row.at)));
+  };
   const reply = (result) => ({ result: { intent: 'i', result, preflight: null } });
   st.front = () => { raise('x11:6291458'); st.reached.length = 0; };
   core.twist = (r) => {
-    if (r.op === 'roster') return reply({ displays: ROSTER.displays, front: st.windows[0]?.id ?? null, count: st.windows.length, windows: st.windows });
-    if (r.op === 'tree') { const w = st.windows.find(x => x.id === (r.args.container ?? st.windows[0].id)); if (!w) return { error: { code: 'no_target', message: 'gone' } }; st.read = w.app; return reply({ ...TREE, window: w.id, app: w.app, title: w.title }); }
+    const answered = st.answer?.(r); if (answered !== undefined) return answered;
+    if (r.op === 'roster') return reply({ displays: ROSTER.displays, front: st.windows[0]?.id ?? null, count: st.windows.length, windows: st.windows.map(w => (r.args.main ? { ...w, main: w.id === st.main } : w)) });
+    if (r.op === 'tree') { const w = st.windows.find(x => x.id === (r.args.container ?? st.windows[0].id)); if (!w) return { error: { code: 'no_target', message: 'gone' } }; st.read = w.app; st.readId = w.id; if (st.strict) st.state = `s${++st.nReads + 1}-0badcafe`; return reply({ ...TREE, state_id: st.state, window: w.id, app: w.app, title: w.title, rows: rowsOf(w.id) }); }
     if (r.op !== 'act') return undefined;
     const { verb, args } = r.args;
+    if (st.strict && args.ref && args.state_id !== st.state) return { error: { code: 'stale', message: 'that state is not the current scan' } };   // the core acts only from its newest read
+    if (verb === 'grab' && st.rowsOf[st.readId]) return reply({ ...rowsOf(st.readId).find(r => r.ref === args.ref), value: core.typedValue });
     if (verb === 'screenshot' || verb === 'grab') return undefined;
-    if (verb === 'windowAction') { if (st.refuse) return { error: { code: st.refuse, message: 'no' } }; if (!st.deaf) raise(args.windowId); return undefined; }
+    if (verb === 'windowAction') {
+      if (st.refuse) return { error: { code: st.refuse, message: 'no' } };
+      if (!st.windows.some(w => w.id === args.windowId)) return { error: { code: 'no_target', message: 'gone' } };
+      if (st.deaf) return mode === 'new' ? { error: { code: 'not_front', message: 'the window did not come to the front' } } : undefined;
+      raise(args.windowId); return undefined;
+    }
+    if (mode === 'new' && args.ref && (st.stuck || covered(st.readId, args.ref))) { st.refused.push([verb, args.ref]); return { error: { code: 'covered', message: 'another window is on top of that element; nothing was done' } }; }
     let to = st.windows[0]?.app;
     if (args.ref) to = st.read;
     else if (args.x !== undefined) { const hit = st.windows.find(w => args.x >= w.at[0] && args.x < w.at[0] + w.size[0] && args.y >= w.at[1] && args.y < w.at[1] + w.size[1]); to = hit?.app ?? '(desktop)'; if (hit && verb === 'click') raise(hit.id); }
     if (verb !== 'execute') st.reached.push([verb, to]);
+    if (args.ref) st.acted.push(`${verb} ${st.readId === 'x11:6291459' ? 'sheet' : 'window'}:${rowsOf(st.readId).find(x => x.ref === args.ref)?.name}`);
     st.after?.(verb, args);
     if (st.steal) raise('x11:6291458');   // another application takes the front after every input
     return undefined;
@@ -1621,7 +1664,7 @@ const elsewhere = (st, app = 'Editor') => st.reached.filter(([, to]) => to !== a
 const HEAD = 'scan app=Editor\nclick e2\n';
 const TABLE = [   // the rows of the pre-publish pass: [the line after `click e2`, what the script does]
   ['key cmd+a', 'ok'], ['key cmd+v', 'ok'], ['key cmd+w', 'ok'], ['key cmd+Return', 'ok'], ['hotkey paste', 'ok'], ['key Return', 'ok'], ['key cmd+w cmd+v', 'ok'],
-  ['type enter -- INVENTED-q7', 'ok'], ['type INVENTED-q7', 'ok'], ['type paste -- INVENTED-q7', 'ok'],
+  ['type enter -- INVENTED-q7', 'no_element_return'], ['type INVENTED-q7', 'ok'], ['type paste -- INVENTED-q7', 'ok'],
   ['press TextField "Subject"\ntype INVENTED-q7', 'ok'], ['press Button "Save"', 'ok'], ['set_value TextField "Subject" -- INVENTED-q7', 'ok'], ['insert TextField "Subject" -- INVENTED-q7', 'ok'],
   ['click e1\ntype INVENTED-q7', 'takes no text'], ['key cmd+a\ntype INVENTED-q7', 'focus may be elsewhere'], ['rclick e2', 'ok'], ['dclick e2\ntype INVENTED-q7', 'ok'], ['fill 300,200 -- INVENTED-q7', 'ok'],
 ];
@@ -1637,19 +1680,17 @@ await check('S.1: every row of the pass: with another application in front each 
     await d.close();
   }
 });
-await check('S.2: `type enter` after a click by ref puts the text into the element, then Return to the window; when the window cannot be brought, nothing is written', async () => {
-  const st = desk(); const { d } = eltool(); st.front();
-  const m = typed().length, k = keys().length;
-  const r = await script(d, `${HEAD}type enter -- INVENTED-q7`);
-  assert.ok(!r.isError, text(r));
+await check('S.2: `type enter` after a click by ref puts the text into the element and stops before the Return: no key is sent, nothing is brought to the front', async () => {
+  const st = desk(); const { d, home } = eltool(); st.front();
+  const m = typed().length, k = keys().length, f = focused().length;
+  const r = await script(d, `${HEAD}type enter -- INVENTED-q7\nkey cmd+a`);
+  assert.equal(r.isError, true, text(r));
+  assert.match(text(r), /STOPPED at line 3 .*: no_element_return: the Return key could not be addressed to TextField "Subject"; the text was entered, Return was not sent/);
   assert.deepEqual(typed().slice(m), [{ ref: 'e2', state_id: 's1-0badcafe', text: 'INVENTED-q7', clear: false }]);
-  assert.deepEqual(keys().slice(k), [{ key: 'Enter', modifiers: [] }]);
-  assert.match(text(r), /brought Editor "Notes" to the front first/);
-  st.front(); st.refuse = 'scope';
-  const n = typed().length;
-  assert.match(text(await script(d, `${HEAD}type enter -- INVENTED-q7`)), /STOPPED at line 3 .*scope: the script's window \(Editor "Notes"\) is not in front and could not be brought there; nothing was sent/s);
-  assert.equal(typed().length, n);
-  assert.deepEqual(st.reached.filter(([v]) => v !== 'click'), []);
+  assert.deepEqual([keys().length - k, focused().length - f, st.reached.map(([v]) => v)], [0, 0, ['click', 'type']]);
+  assert.doesNotMatch(text(r), /INVENTED|L4 key/);
+  assert.doesNotMatch(log(home), /INVENTED/);
+  assert.ok(rows(home).some(x => x.err_class === 'no_element_return'), log(home));
   await d.close();
 });
 await check('S.3: the focus verb refused, or answered and not done: the script stops at that line, says the lines done and sends nothing', async () => {
@@ -1703,7 +1744,7 @@ await check('S.5: a second scan names a new target and says so; a ref of the ear
 await check('S.6: a bare scan reads the script\'s window when another application is in front; a condition reads it too', async () => {
   const st = desk(); const { d } = eltool(); st.front();
   const n = trees().length;
-  const r = await script(d, `${HEAD}scan\nif element Button "Save"\npress e1\nend\nkey cmd+a`);
+  const r = await script(d, `${HEAD}scan\nif element Button "Save"\nscan\npress e1\nend\nkey cmd+a`);
   assert.ok(!r.isError, text(r));
   assert.deepEqual([...new Set(trees().slice(n))], ['x11:6291457']);
   assert.deepEqual(elsewhere(st), []);
@@ -1812,6 +1853,456 @@ await check('F84: the main-window line names the other windows, at most 20 rows'
   assert.match(r, /read the main window \(#2 of 60: "Doc 2"\); pass window: <number> for another \(the others: #1 "Doc 1", #3 "Doc 3",.* #20 "Doc 20", and 40 more: name a title\)/);
   assert.ok(r.length < 2000, String(r.length));
   await t.d.close();
+});
+
+// ── 0.16.4: a confirmed focus, `covered`, marked sheets, the Return after an element step, a closed window ──
+// Every check below names the kind of core it is about (desk('new') / desk('old')), so it says the same in both runs of this file.
+const cover = (st) => { st.windows.unshift(win(6291460, 'Browser', 'Web', [0, 0], [1280, 800])); st.reached.length = 0; };
+const BROUGHT = /it was covered: Editor "Notes" was brought to the front and the line sent once more/;
+const NOT_BROUGHT = /covered: the script's window \(Editor "Notes"\) is behind another application and could not be brought forward; nothing was sent/;
+
+await check('V.1: the first element line refused `covered`: the window is asked to the front once and that one line is sent once more', async () => {
+  for (const line of ['click e2', 'press e1', 'press Button "Save"', 'set_value TextField "Subject" -- INVENTED-q7', 'insert e2 -- INVENTED-q7']) {
+    const st = desk('new'); const { d, home } = eltool(); cover(st);
+    const f = focused().length;
+    const r = await script(d, `scan app=Editor\n${line}\nkey cmd+a`);
+    assert.ok(!r.isError && /^script ok/.test(text(r)), `${line}: ${text(r)}`);
+    assert.equal(st.refused.length, 1, line);
+    assert.equal(focused().length - f, 1, line);
+    assert.deepEqual(st.reached.map(([, to]) => to), ['Editor', 'Editor'], line);
+    assert.match(text(r), BROUGHT, line);
+    assert.doesNotMatch(text(r) + log(home), /INVENTED/);
+    assert.ok(rows(home).some(x => x.err_class === 'covered') && rows(home).some(x => x.action === 'focus_window' && x.ok), log(home));
+    await d.close();
+  }
+});
+await check('V.2: the window cannot be brought forward: one sentence, one attempt of the line, nothing sent; a stopped core keeps its own word', async () => {
+  for (const set of [(st) => { st.deaf = true; }, (st) => { st.refuse = 'scope'; }, (st) => { st.refuse = 'act_not_allowed'; }]) {
+    const st = desk('new'); const { d } = eltool(); cover(st); set(st);
+    const f = focused().length;
+    const r = await script(d, 'scan app=Editor\npress e1\nkey cmd+a');
+    assert.equal(r.isError, true);
+    assert.match(text(r), /STOPPED at line 2 \(press e1\), step 2: covered: the script's window/);
+    assert.match(text(r), NOT_BROUGHT);
+    assert.deepEqual([st.refused.length, focused().length - f, st.reached], [1, 1, []]);
+    await d.close();
+  }
+  const st = desk('new'); const { d } = eltool(); cover(st); st.refuse = 'stopped';
+  const r = text(await script(d, 'scan app=Editor\npress e1'));
+  assert.match(r, /step 2: stopped: /); assert.doesNotMatch(r, /could not be brought forward/);
+  assert.deepEqual([st.refused.length, st.reached], [1, []]);
+  await d.close();
+});
+await check('V.3: still covered after the focus: the line was sent twice at most, then the core\'s own words; never a third time', async () => {
+  const st = desk('new'); const { d } = eltool(); cover(st); st.stuck = true;
+  const f = focused().length;
+  const r = await script(d, 'scan app=Editor\npress e1\nkey cmd+a');
+  assert.equal(r.isError, true);
+  assert.match(text(r), /STOPPED at line 2 .*covered: a sheet, dialog or other window is on top/s);
+  assert.doesNotMatch(text(r), NOT_BROUGHT);
+  assert.deepEqual([st.refused.length, focused().length - f, st.reached], [2, 1, []]);
+  await d.close();
+});
+await check('V.4: only the first element line is retried, and a line that was sent is never sent again', async () => {
+  const st = desk('new'); const { d } = eltool(); st.front();
+  st.after = (verb) => { if (verb === 'click' && !st.windows.some(w => w.app === 'Browser')) st.windows.unshift(win(6291460, 'Browser', 'Web', [0, 0], [1280, 800])); };
+  const f = focused().length;
+  const r = await script(d, 'scan app=Editor\npress e1\npress e1\nkey cmd+a');
+  assert.match(text(r), /STOPPED at line 3 .*covered: a sheet, dialog or other window is on top/s);
+  assert.deepEqual([st.refused.length, focused().length - f, st.reached.map(([v]) => v)], [1, 0, ['click']]);
+  await d.close();
+});
+await check('V.5: an unknown outcome, another refusal and a call outside a script are not retried', async () => {
+  for (const [error, say] of [[{ code: 'covered', message: 'x', data: { kind: 'uncertain' } }, /covered: the outcome is UNKNOWN/], [{ code: 'stale', message: 'the window changed' }, /stale: /]]) {
+    const st = desk('new'); const { d } = eltool(); st.front();
+    st.answer = (q) => (q.op === 'act' && q.args.verb === 'click' ? { error } : undefined);
+    const f = focused().length, n = clicks().length;
+    assert.match(text(await script(d, 'scan app=Editor\npress e1')), say);
+    assert.deepEqual([clicks().length - n, focused().length - f], [1, 0]);
+    await d.close();
+  }
+  const st = desk('new'); const { d } = eltool(); await d.handle({ action: 'scan', app: 'Editor' }); cover(st);
+  const f = focused().length;
+  assert.match(text(await d.handle({ action: 'press', ref: 'e1', screenshot: false })), /^covered: /);
+  assert.deepEqual([st.refused.length, focused().length - f], [1, 0]);
+  await d.close();
+});
+await check('V.6: a core of the old kind: no `covered`, so element lines go as they did, with no focus', async () => {
+  const st = desk('old'); const { d } = eltool(); cover(st);
+  const f = focused().length;
+  const r = await script(d, 'scan app=Editor\npress e1\nset_value TextField "Subject" -- INVENTED-q7');
+  assert.doesNotMatch(text(r), /covered/);
+  assert.deepEqual([focused().length - f, st.reached.map(([v]) => v)], [0, ['click', 'type']]);
+  await d.close();
+});
+
+await check('V.7: focus_window passes `not_front` on: the reason code, not brought to the front, nothing sent (by name, by title, by number, in a script)', async () => {
+  const st = desk('new'); const { d, home } = eltool(); st.front(); st.deaf = true;
+  st.windows.push(win(6291461, 'Editor', 'Second', [0, 0], [300, 200], { pid: 4057 }));
+  await d.handle({ action: 'scan', app: 'Editor' });   // two windows, none main: the list a number picks from
+  for (const [a, which] of [[{ app: 'Editor' }, 'Editor "Notes"'], [{ window: 'Second' }, 'Editor "Second"'], [{ app: 'Editor', window: 2 }, 'Editor "Second"']]) {
+    const r = await d.handle({ action: 'focus_window', ...a, screenshot: false });
+    assert.equal(r.isError, true, text(r));
+    assert.equal(text(r), `not_front: the window (${which}) was not brought to the front; nothing was sent`);
+  }
+  const s = text(await script(d, 'focus Editor\nkey cmd+a'));
+  assert.match(s, /STOPPED at line 1 .*not_front: the window \(Editor "Notes"\) was not brought to the front; nothing was sent/s);
+  assert.deepEqual(st.reached, []);
+  assert.ok(rows(home).filter(x => x.code === 'not_front' && x.err_class === 'not_front').length >= 3, log(home));
+  st.deaf = false;
+  assert.match(text(await d.handle({ action: 'focus_window', app: 'Editor', screenshot: false })), /^focused Editor/);
+  st.answer = (q) => (q.op === 'act' && q.args.verb === 'windowAction' ? { error: { code: 'not_front', message: 'x', data: { kind: 'uncertain' } } } : undefined);
+  assert.match(text(await d.handle({ action: 'focus_window', app: 'Editor', screenshot: false })), /^not_front: the outcome is UNKNOWN/);
+  await d.close();
+});
+await check('V.8: a core of the old kind: focus_window says what it said', async () => {
+  const st = desk('old'); const { d } = eltool(); st.front(); st.deaf = true;
+  const r = await d.handle({ action: 'focus_window', app: 'Editor', screenshot: false });
+  assert.ok(!r.isError, text(r));
+  assert.match(text(r), /^focused Editor/);
+  await d.close();
+});
+
+const PARENT = 'x11:6291457', SHEET = 'x11:6291459';
+const SHEET_ROWS = [
+  { ref: 'e1', id: 'el:1.0', role: 'Button', name: 'OK', value: null, at: [200, 150], size: [60, 24] },
+  { ref: 'e2', id: 'el:1.1', role: 'Button', name: 'Save', value: null, at: [280, 150], size: [60, 24] },
+  { ref: 'e3', id: 'el:1.2', role: 'TextField', name: 'Name', value: '', at: [250, 200], size: [100, 24] },
+];
+const sheetWin = (o = {}) => win(6291459, 'Editor', '', [150, 120], [400, 300], { pid: 4057, sheet_of: PARENT, ...o });
+/** a desktop whose Editor window has a sheet open; `main` marks the Editor window */
+const sheetDesk = (mode = 'new', sheetRows = SHEET_ROWS) => { const st = desk(mode); st.windows = [sheetWin(), st.windows[1], st.windows[0]]; st.rowsOf[SHEET] = sheetRows; st.main = PARENT; return st; };
+const readSince = (n) => trees().slice(n);
+const byLabel = (label, extra = {}) => ({ action: 'press', label, app: 'Editor', screenshot: false, ...extra });
+const IN_SHEET = / — in the sheet of the window "Notes" of "Editor"$/;
+
+await check('V.9: press by label with app: the one sheet of the window is looked in first, then the window; the result says which', async () => {
+  for (const [label, ref] of [['OK', 'e1'], ['Save', 'e2']]) {   // `Save` is in both: the sheet's
+    sheetDesk(); const { d } = eltool(); const n = trees().length, c = clicks().length;
+    const r = await d.handle(byLabel(label));
+    assert.ok(!r.isError, text(r));
+    assert.match(text(r), IN_SHEET);
+    assert.deepEqual(readSince(n), [SHEET]);
+    assert.deepEqual(clicks().slice(c).map(a => a.ref), [ref]);
+    await d.close();
+  }
+  const st = sheetDesk(); const { d } = eltool(); const n = trees().length;   // only in the window under the sheet: looked up there, and the core answers for the sheet
+  const r = text(await d.handle({ action: 'set_value', label: 'Subject', app: 'Editor', text: 'INVENTED-q7', allow_front_change: true, screenshot: false }));
+  assert.match(r, /^covered: .*\(in the window "Notes" of "Editor", under its sheet\)$/s);
+  assert.doesNotMatch(r, /INVENTED/);
+  assert.deepEqual([readSince(n), st.reached], [[SHEET, PARENT], []]);
+  assert.match(text(await d.handle(byLabel('Nothing like it'))), /no element with that label in the window of "Editor" that was read, nor in its sheet; nothing was sent/);
+  await d.close();
+});
+await check('V.10: an exact label beats a partial one; between equals the sheet wins', async () => {
+  const partial = [{ ...SHEET_ROWS[0], name: 'Save As' }];
+  const a = sheetDesk('new', partial); let { d } = eltool(); let n = trees().length;
+  assert.match(text(await d.handle(byLabel('Save'))), /covered: .*under its sheet\)$/s);   // the window's own `Save` is exact; the sheet keeps it from being pressed
+  assert.deepEqual([readSince(n), a.reached], [[SHEET, PARENT], []]);
+  await d.close();
+  sheetDesk('new', [{ ...SHEET_ROWS[0], name: 'Sav now' }]); ({ d } = eltool()); n = trees().length; const c = clicks().length;
+  const r = await d.handle(byLabel('Sav n'));
+  assert.ok(!r.isError, text(r));
+  assert.match(text(r), IN_SHEET);
+  assert.deepEqual([readSince(n), clicks().slice(c).map(x => x.ref)], [[SHEET, PARENT, SHEET], ['e1']]);   // the last read is the sheet: the ref is one of its own
+  await d.close();
+});
+await check('V.11: the sheet rule needs one marked sheet: two sheets give the list; no main mark still finds it; a title naming the window too', async () => {
+  const two = sheetDesk(); two.windows.unshift(win(6291462, 'Editor', '', [160, 130], [200, 100], { pid: 4057, sheet_of: PARENT }));
+  let { d } = eltool(); let n = trees().length;
+  const r = await d.handle(byLabel('OK'));
+  assert.equal(r.isError, true);
+  assert.match(text(r), /3 windows match: #1 \(untitled\).*pass window: <number>/);
+  assert.deepEqual([readSince(n), two.reached], [[], []]);
+  await d.close();
+  const unmarked = sheetDesk(); unmarked.main = null; ({ d } = eltool());
+  assert.match(text(await d.handle(byLabel('OK'))), IN_SHEET);
+  await d.close();
+  sheetDesk(); ({ d } = eltool()); n = trees().length;
+  assert.match(text(await d.handle(byLabel('OK', { window: 'Notes' }))), IN_SHEET);
+  assert.deepEqual(readSince(n), [SHEET]);
+  await d.close();
+  const mainSheet = sheetDesk(); mainSheet.main = SHEET; ({ d } = eltool());   // the mark on the sheet means the window it is on
+  assert.match(text(await d.handle(byLabel('OK'))), IN_SHEET);
+  await d.close();
+});
+await check('V.12: a core that marks no sheet, and a `sheet_of` across processes: as before (the list, or the main window)', async () => {
+  for (const make of [() => sheetDesk('old'), () => { const st = sheetDesk('new'); st.windows[0] = sheetWin({ pid: 9999 }); return st; }]) {
+    const a = make(); a.main = null; let { d } = eltool(); let n = trees().length;
+    assert.match(text(await d.handle(byLabel('OK'))), /2 windows match/);
+    assert.equal(trees().length, n);
+    await d.close();
+    const b = make(); ({ d } = eltool()); n = trees().length;
+    const r = text(await d.handle(byLabel('Save')));
+    assert.match(r, /in the main window \(#2 of 2: "Notes"\)$/);
+    assert.doesNotMatch(r, /sheet/);
+    assert.deepEqual(readSince(n), [PARENT]);
+    await d.close();
+  }
+});
+await check('V.13: in a script the label lines act in the sheet of the script\'s window; a condition reads it too', async () => {
+  const st = sheetDesk(); const { d, home } = eltool();
+  const c = clicks().length, m = typed().length;
+  const r = await script(d, 'scan app=Editor\nif element Button "OK"\nset_value TextField "Name" -- INVENTED-q7\ntype more\npress Button "Save"\nend');
+  assert.ok(!r.isError && /^script ok/.test(text(r)), text(r));
+  assert.match(text(r), /L3 set_value .*found in the sheet of the window/);
+  assert.deepEqual(typed().slice(m).map(a => [a.ref, a.clear]), [['e3', true], ['e3', false]]);
+  assert.deepEqual(clicks().slice(c).map(a => a.ref), ['e2']);
+  assert.ok(st.reached.every(([, to]) => to === 'Editor') && st.reached.length === 3, JSON.stringify(st.reached));
+  assert.doesNotMatch(text(r) + log(home), /INVENTED/);
+  await d.close();
+});
+await check('V.14: a script label that is only under the sheet: one retry, then the core\'s words; a key line with the sheet in front still stops and sends nothing', async () => {
+  const st = sheetDesk(); let { d } = eltool(); let f = focused().length;
+  const r = text(await script(d, 'scan app=Editor\nset_value TextField "Subject" -- INVENTED-q7'));
+  assert.match(r, /STOPPED at line 2 .*covered: a sheet, dialog or other window is on top/s);
+  assert.deepEqual([st.refused.length, focused().length - f, st.reached], [2, 1, []]);
+  await d.close();
+  const k = sheetDesk(); ({ d } = eltool()); f = focused().length;
+  const q = text(await script(d, 'scan app=Editor\npress Button "OK"\nkey Return'));
+  assert.match(q, /STOPPED at line 3 .*not_front: the script's window \(Editor "Notes"\) is not in front and could not be brought there; nothing was sent/s);
+  assert.deepEqual(k.reached.map(([v]) => v), ['click']);
+  await d.close();
+});
+
+await check('V.15: text + Return after an element step, in both kinds of core: the text goes into that element, no key goes anywhere, the script stops with one sentence', async () => {
+  for (const mode of ['new', 'old']) for (const [first, line] of [['click e2', 'type enter -- INVENTED-q7'], ['press e2', 'type enter -- INVENTED-q7'], ['press TextField "Subject"', 'type "INVENTED-q7\\n"'], ['set_value e2 -- v', 'type paste enter -- INVENTED-q7']]) {
+    const st = desk(mode); const { d, home } = eltool(); st.front();
+    const k = keys().length, m = typed().length;
+    const r = await script(d, `scan app=Editor\n${first}\n${line}\nkey cmd+a`);
+    assert.equal(r.isError, true, `${line}: ${text(r)}`);
+    assert.match(text(r), /STOPPED at line 3 .*: no_element_return: the Return key could not be addressed to TextField "Subject"; the text was (entered|sent to the element but reading it back did not show it \(scan and check\)), Return was not sent/, `${mode} ${first}`);
+    assert.equal(typed().slice(m).at(-1).text, 'INVENTED-q7');
+    assert.deepEqual([keys().length - k, elsewhere(st)], [0, []]);
+    assert.doesNotMatch(text(r) + log(home), /INVENTED/);
+    const after = await d.handle({ action: 'key', text: 'Return', screenshot: false });   // nor does a single key afterwards slip through
+    assert.equal(after.isError, true, text(after));
+    assert.equal(keys().length, k);
+    await d.close();
+  }
+});
+
+await check('V.16: a window that has closed is said to be gone on every kind of line, in both kinds of core', async () => {
+  const LINES = ['key cmd+a', 'key Return', 'hotkey paste', 'type hi', 'type enter -- hi', 'paste -- hi', 'click 150,150', 'rclick e2', 'dclick e2', 'scroll 150,150 down 2', 'move 150,150', 'fill 300,200 -- hi',
+    'click e2', 'press e1', 'press Button "Save"', 'set_value TextField "Subject" -- hi', 'insert e2 -- yo', 'scan', 'if element Button "Save"\nkey cmd+a\nend'];
+  for (const mode of ['new', 'old']) for (const line of LINES) {
+    const st = desk(mode); const { d } = eltool(); st.front();
+    st.after = (verb) => { if (verb === 'click') st.windows = st.windows.filter(w => w.app !== 'Editor'); };
+    const r = await script(d, `${HEAD}${line}`);
+    assert.equal(r.isError, true, `${line}: ${text(r)}`);
+    assert.match(text(r), /no_target: the script's window( \(Editor "Notes"\))? is gone; nothing was sent/, `${mode} ${line}: ${text(r)}`);
+    assert.doesNotMatch(text(r), /is not in front/);
+    assert.deepEqual(st.reached, [['click', 'Editor']], line);
+    await d.close();
+  }
+});
+await check('V.17: closed in the middle of a line, and while it was being brought to the front', async () => {
+  const st = desk(); let { d } = eltool(); st.front();
+  st.after = (verb) => { if (verb === 'keypress') st.windows = st.windows.filter(w => w.app !== 'Editor'); };
+  assert.match(text(await script(d, `${HEAD}key cmd+w cmd+v`)), /no_target: the script's window \(Editor "Notes"\) is gone; the rest of this line was not sent/);
+  assert.deepEqual(st.reached.map(([v]) => v), ['click', 'keypress']);
+  await d.close();
+  const b = desk(); ({ d } = eltool()); b.front();
+  b.answer = (q) => { if (q.op !== 'act' || q.args.verb !== 'windowAction') return undefined; b.windows = b.windows.filter(w => w.app !== 'Editor'); return { error: { code: 'no_target', message: 'gone' } }; };
+  assert.match(text(await script(d, `${HEAD}key cmd+a`)), /no_target: the script's window \(Editor "Notes"\) is gone; nothing was sent/);
+  assert.deepEqual(b.reached.map(([v]) => v), ['click']);
+  await d.close();
+});
+await check('V.18: a key whose effect the core could not confirm stops the script at that line, as UNKNOWN', async () => {
+  const st = desk(); const { d } = eltool(); st.front();
+  st.answer = (q) => (q.op === 'act' && q.args.verb === 'keypress' ? { error: { code: 'uncertain', message: 'no change showed', data: { kind: 'uncertain' } } } : undefined);
+  const k = keys().length;
+  const r = text(await script(d, `${HEAD}key cmd+a\nkey cmd+b`));
+  assert.match(r, /STOPPED at line 3 \(key cmd\+a\)/);
+  assert.match(r, /uncertain — L3 key cmd\+a .*UNKNOWN — read again before repeating; the script stopped here/);
+  assert.equal(keys().length - k, 1);
+  await d.close();
+});
+
+// ── 0.16.4: A REF BELONGS TO THE READ THAT PRINTED IT, and only the caller's own reads print refs ──
+// The same ref number means one element in the window and another in its sheet. A label lookup and a condition read for themselves; no ref reaches what they read.
+const WIN_ROWS = [
+  { ref: 'e1', id: 'el:0.0', role: 'Button', name: 'Save', value: null, at: [160, 122], size: [80, 24] },
+  { ref: 'e2', id: 'el:0.1', role: 'TextField', name: 'Subject', value: '', at: [260, 162], size: [200, 25] },
+  { ref: 'e3', id: 'el:0.2', role: 'Button', name: 'Preview', value: null, at: [360, 122], size: [80, 24] },
+];
+const OTHER_ROWS = [
+  { ref: 'e1', id: 'el:1.0', role: 'TextField', name: 'Name', value: '', at: [250, 200], size: [100, 24] },
+  { ref: 'e2', id: 'el:1.1', role: 'TextField', name: 'Confirm', value: '', at: [250, 240], size: [100, 24] },
+  { ref: 'e3', id: 'el:1.2', role: 'Button', name: 'Delete', value: null, at: [280, 280], size: [60, 24] },
+  { ref: 'e4', id: 'el:1.3', role: 'Button', name: 'OK', value: null, at: [200, 280], size: [60, 24] },
+];
+/** the sheet desk as a core of either kind, acting only from its newest read; `blocks` = whether the fake refuses the window's elements under the sheet */
+const refDesk = (mode = 'new', blocks = false) => { const st = sheetDesk(mode, OTHER_ROWS); st.rowsOf[PARENT] = WIN_ROWS.map(r => ({ ...r })); st.strict = true; st.sheetBlocks = blocks; return st; };
+const lookups = {
+  'label in the window': { action: 'press', label: 'Preview', app: 'Editor', screenshot: false },
+  'label in the sheet': { action: 'press', label: 'OK', app: 'Editor', screenshot: false },
+  'label in neither': { action: 'press', label: 'Nowhere', app: 'Editor', screenshot: false },
+  'condition true': { action: 'run', script: 'if element Button "OK"\nwait 10ms\nend', screenshot: false },
+  'condition false': { action: 'run', script: 'if element Button "Nowhere"\nwait 10ms\nend', screenshot: false },
+};
+const refLines = {
+  'click e2': ['click window:Subject'],
+  'press e3': ['click window:Preview'],
+  'set_value e2 -- INVENTED-q7': ['type window:Subject'],
+  'insert e2 -- INVENTED-q7': ['type window:Subject'],
+  'click e2\ntype INVENTED-q7': ['click window:Subject', 'type window:Subject'],
+};
+const STALE = /stale: that element is not from the current scan of the desktop core; scan again\. Nothing was sent\./;
+for (const [how, lookup] of Object.entries(lookups)) for (const [line, want] of Object.entries(refLines)) {
+  await check(`R: after a ${how}, \`${line.replace('\n', '; ')}\` stops stale and sends nothing; with a \`scan\` again it acts on what that scan printed`, async () => {
+    for (const mode of ['new', 'old']) {
+      const st = refDesk(mode); const { d, home } = eltool();
+      await d.handle({ action: 'scan', app: 'Editor' });
+      await d.handle(lookup);
+      st.acted.length = 0; const n = trees().length;
+      const r = await script(d, line);
+      assert.equal(r.isError, true, `${mode}: ${text(r)}`);
+      assert.match(text(r), STALE, mode);
+      assert.deepEqual([st.acted, trees().length - n], [[], 0], mode);   // nothing is read again to revive the ref
+      const again = await script(d, `scan app=Editor\n${line}`);
+      assert.ok(!again.isError, `${mode}: ${text(again)}`);
+      assert.deepEqual(st.acted, want, mode);
+      assert.doesNotMatch(text(r) + text(again) + log(home), /INVENTED/);
+      await d.close();
+    }
+  });
+}
+
+// the first pre-publish pass's rows: the lookup and the ref line in one script
+const P = {
+  'P1 condition, then set_value e2': ['scan app=Editor\nif element Button "OK"\nset_value e2 -- INVENTED-zz\nend', []],
+  'P2 condition, then press e3': ['scan app=Editor\nif element Button "OK"\npress e3\nend', []],
+  'P3 condition, then click e2; type': ['scan app=Editor\nif enabled Button "OK"\nclick e2\ntype INVENTED-zz\nend', []],
+  'P3b label press, then click e2': ['scan app=Editor\npress Button "OK"\nclick e2', ['click sheet:OK']],
+};
+for (const [name, [src, want]] of Object.entries(P)) {
+  await check(`R.${name}: the ref line stops stale; nothing in the sheet or the window is touched by a ref`, async () => {
+    for (const blocks of [false, true]) {
+      const st = refDesk('new', blocks); const { d } = eltool();
+      const r = await script(d, src);
+      assert.equal(r.isError, true, text(r));
+      assert.match(text(r), STALE);
+      assert.deepEqual(st.acted, want);
+      await d.close();
+    }
+  });
+}
+await check('R.P4: direct calls scan, press by label (in the sheet), then a ref: stale; the label result prints no ref; labels still act', async () => {
+  const st = refDesk(); const { d } = eltool();
+  await d.handle({ action: 'scan', app: 'Editor' });
+  const p = text(await d.handle({ action: 'press', label: 'OK', app: 'Editor', screenshot: false }));
+  assert.match(p, /^pressed Button "OK" via element action — in the sheet of the window "Notes" of "Editor"$/);
+  for (const a of [{ action: 'set_value', ref: 'e2', text: 'INVENTED-zz' }, { action: 'type', ref: 'e2', text: 'INVENTED-zz' }, { action: 'press', ref: 'e3' }, { action: 'grab', ref: 'e3' }]) {
+    const r = await d.handle({ ...a, screenshot: false });
+    assert.equal(r.isError, true, `${a.action}: ${text(r)}`);
+    assert.match(text(r), /^stale: /, a.action);
+  }
+  assert.deepEqual(st.acted, ['click sheet:OK']);
+  const i = text(await d.handle({ action: 'set_value', label: 'Name', app: 'Editor', text: 'INVENTED-zz', insert: true, allow_front_change: true, screenshot: false }));
+  assert.match(i, /^inserted 11 chars into TextField "Name" at the caret/);
+  await d.close();
+});
+await check('R.shifted: the tree shifts after the lookup (a field inserted, a row above removed, a same-named row inserted): the ref line sends nothing', async () => {
+  const changes = [(rows) => { rows.splice(1, 0, { ref: 'e9', id: 'el:0.1', role: 'TextField', name: 'Cc', value: '', at: [260, 162], size: [200, 25] }); },
+    (rows) => { rows.splice(0, 1); }, (rows) => { rows.splice(2, 0, { ...rows[2], ref: 'e9' }); }, (rows) => { rows[1].name = 'Another field'; }];
+  for (const change of changes) for (const lookup of ['condition true', 'label in the window']) for (const line of ['press e3', 'set_value e2 -- INVENTED-zz']) {
+    const st = refDesk(); const { d } = eltool();
+    await d.handle({ action: 'scan', app: 'Editor' });
+    await d.handle(lookups[lookup]);
+    change(st.rowsOf[PARENT]); st.acted.length = 0;
+    const r = await script(d, line);
+    assert.equal(r.isError, true, text(r));
+    assert.match(text(r), STALE);
+    assert.deepEqual(st.acted, []);
+    await d.close();
+  }
+});
+await check('R.point: a click at a ref\'s coordinates (dclick, rclick, tclick, a direct click) is a use of the ref too: stale after a lookup, nothing sent', async () => {
+  for (const line of ['dclick e2', 'rclick e2', 'tclick e2']) {
+    const st = refDesk(); const { d } = eltool();
+    const r = await script(d, `scan app=Editor\nif element Button "OK"\n${line}\nend`);
+    assert.equal(r.isError, true, `${line}: ${text(r)}`);
+    assert.match(text(r), STALE, line);
+    assert.deepEqual(st.reached, [], line);
+    await d.close();
+  }
+  const st = refDesk(); const { d } = eltool();
+  await d.handle({ action: 'scan', app: 'Editor' });
+  await d.handle(lookups['condition true']);
+  for (const action of ['left_click', 'double_click', 'right_click']) assert.match(text(await d.handle({ action, ref: 'e2', screenshot: false })), /^stale: /, action);
+  assert.deepEqual(st.reached, []);
+  await d.close();
+});
+await check('R.restart: a scan kept from an earlier process is never matched with a read made for a lookup', async () => {
+  const st = refDesk(); const a = eltool();
+  await a.d.handle({ action: 'scan', app: 'Editor' });
+  await a.d.close();
+  const d = createDesktop({ mode: 'virtual', home: a.home, sharedStopFile: path.join(a.home, 'shared-stop'), guestDir: path.join(a.home, 'guest'), backend: core.backend({ platform: 'darwin', env: {} }), failsafe: 'off' });
+  await d.handle({ action: 'press', label: 'OK', app: 'Editor', screenshot: false });
+  st.acted.length = 0;
+  for (const action of ['set_value', 'left_click']) {
+    const r = await d.handle({ action, ref: 'e2', text: 'INVENTED-zz', screenshot: false });
+    assert.equal(r.isError, true, text(r));
+    assert.match(text(r), /^stale: /);
+  }
+  assert.deepEqual(st.acted, []);
+  await d.close();
+});
+await check('R.none: with no scan of the caller\'s own, a label line gives no ref to use', async () => {
+  const st = refDesk(); const { d } = eltool();
+  const r = await script(d, 'press Button "OK"\npress e1');
+  assert.equal(r.isError, true, text(r));
+  assert.match(text(r), /STOPPED at line 2 .*no scan yet/s);
+  assert.equal(st.acted.length, 1);
+  await d.close();
+});
+await check('R.after: `type` after a label step still goes into that element; after a condition in between it stops, as before', async () => {
+  const st = refDesk(); const { d } = eltool();
+  const r = await script(d, 'scan app=Editor\npress TextField "Name"\ntype INVENTED-q7');
+  assert.ok(!r.isError, text(r));
+  assert.deepEqual(st.acted, ['click sheet:Name', 'type sheet:Name']);
+  const q = text(await script(d, 'scan app=Editor\npress TextField "Name"\nif element Button "OK"\ntype INVENTED-q7\nend'));
+  assert.match(q, /type after press TextField "Name": the window was scanned again since/);
+  await d.close();
+});
+
+await check('R.verbs: a wait for a text is a read of its own: it is not stored, and a ref after it stops stale until a scan again', async () => {
+  const st = refDesk(); const { d } = eltool(); const v = createVerbs(d);
+  await v.call('scan', { container: 'Editor' });
+  const w = await v.call('wait_for', { text: 'Delete' });   // the front window is the sheet
+  assert.ok(!w.isError, text(w));
+  st.acted.length = 0;
+  assert.match(text(await d.handle({ action: 'set_value', ref: 'e2', text: 'INVENTED-zz', screenshot: false })), /^stale: /);
+  assert.deepEqual(st.acted, []);
+  await v.call('scan', { container: 'Editor' });
+  const r = await d.handle({ action: 'set_value', ref: 'e2', text: 'INVENTED-zz', screenshot: false });
+  assert.ok(!r.isError, text(r));
+  assert.deepEqual(st.acted, ['type window:Subject']);
+  await d.close();
+});
+await check('V.19: a window that closes during the focus of the covered retry is gone, not covered', async () => {
+  for (const answer of [{ error: { code: 'no_target', message: 'gone' } }, { result: { intent: 'i', result: { done: 'focus' }, preflight: null } }]) {
+    const st = desk('new'); const { d } = eltool(); cover(st);
+    st.answer = (q) => { if (q.op !== 'act' || q.args.verb !== 'windowAction') return undefined; st.windows = st.windows.filter(w => w.app !== 'Editor'); return answer; };
+    const r = text(await script(d, 'scan app=Editor\npress e1'));
+    assert.match(r, /step 2: no_target: the script's window \(Editor "Notes"\) is gone; nothing was sent/);
+    assert.doesNotMatch(r, /behind another application/);
+    assert.deepEqual(st.reached, []);
+    await d.close();
+  }
+});
+await check('V.20: a focus that waits for an approval, or was refused one, keeps the core\'s code and sentence', async () => {
+  for (const code of ['needs_approval', 'approval_pending', 'approval_denied']) {
+    const st = desk('new'); const { d, home } = eltool(); cover(st);
+    st.answer = (q) => (q.op === 'act' && q.args.verb === 'windowAction' ? { error: { code, message: 'the owner must approve the focus', data: { approval: 'a-1' } } } : undefined);
+    const r = text(await script(d, 'scan app=Editor\npress e1'));
+    assert.match(r, new RegExp(`step 2: ${code}: .*the owner must approve the focus`), r);
+    assert.doesNotMatch(r, /behind another application/);
+    assert.ok(rows(home).some(x => x.action === 'press' && x.ok === false), log(home));
+    assert.deepEqual([st.refused.length, st.reached], [1, []]);
+    await d.close();
+  }
 });
 
 if (process.env.NCT_TABLE) console.log(table.join('\n'));

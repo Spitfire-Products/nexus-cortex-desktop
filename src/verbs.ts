@@ -307,7 +307,7 @@ export function createVerbs(host: VerbHost, opts: VerbsOptions = {}) {
     const t0 = Date.now();
     const r = json<{ level: 'elements' | 'windows'; app: string; window: string; total: number; ms: number; partial: boolean; rows: Row[]; windows?: any[]; note?: string; owner?: OwnerWin | null; owner_note?: string; state_id?: string; front_id?: string; look_id?: string }>(
       (await h(verb, { action: 'verb_scan', ...(o.app ? { app: o.app } : {}), ...(o.window ? { window: o.window } : {}), filter: { ...(o.role ? { role: o.role } : {}), ...(o.hasText ? { hasText: o.hasText } : {}), ...(o.interactive ? { interactive: true } : {}) },
-        ...(o.hidden ? { include_hidden: true } : {}), ...(o.windowsToo ? { windows_too: true } : {}), ...(o.max ? { max: o.max } : {}) })).text);
+        ...(o.hidden ? { include_hidden: true } : {}), ...(o.windowsToo ? { windows_too: true } : {}), ...(o.max ? { max: o.max } : {}), ...(remember ? {} : { _private: true }) })).text);   // `_private`: a look-up is not the caller's scan
     lastScanMs = Date.now() - t0;
     if (remember) {
       const seq = ((memo ?? loadMemo())?.seq ?? 0) + 1;

@@ -458,7 +458,8 @@ function createVerbs(host, opts = {}) {
         filter: { ...o.role ? { role: o.role } : {}, ...o.hasText ? { hasText: o.hasText } : {}, ...o.interactive ? { interactive: true } : {} },
         ...o.hidden ? { include_hidden: true } : {},
         ...o.windowsToo ? { windows_too: true } : {},
-        ...o.max ? { max: o.max } : {}
+        ...o.max ? { max: o.max } : {},
+        ...remember ? {} : { _private: true }
       })).text
     );
     lastScanMs = Date.now() - t0;
@@ -953,4 +954,4 @@ export {
   verbsEnabled,
   registerVerbTools
 };
-//# sourceMappingURL=chunk-YKAOWSYK.js.map
+//# sourceMappingURL=chunk-55Q3JGHL.js.map

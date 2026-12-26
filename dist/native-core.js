@@ -1,4 +1,5 @@
 import {
+  CORE_STALE_REF,
   NativeCoreClient,
   checkCoreSocket,
   nativeCoreBackend,
@@ -6,7 +7,7 @@ import {
   readCoreToken,
   resolveNativeCoreConfig,
   unreadableAnswer
-} from "./chunk-KZRIGSAX.js";
+} from "./chunk-UZLCLGZU.js";
 import {
   CORE_DEFAULT_TIMEOUT_MS,
   CORE_MAX_REPLY,
@@ -54,6 +55,7 @@ export {
   CORE_MAX_SOCKET_PATH,
   CORE_MAX_WORDS,
   CORE_REASONS,
+  CORE_STALE_REF,
   CORE_UNKNOWN_OUTCOME,
   CORE_WORDS_DROPPED,
   CoreRefusal,
